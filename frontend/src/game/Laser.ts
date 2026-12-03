@@ -1,9 +1,20 @@
-import { GAME } from '../config';
+import { GAME, type BeamColor } from '../config';
 import type { Vec2, WallSegment } from '../types';
 import { circleIntersectsRect, nextId } from './utils';
 import { wallRect } from './Maze';
 
 export type LaserOwner = 'p1' | 'p2' | 'bot';
+
+export interface LaserOptions {
+  /** Walls this laser can punch through before dying (Infinity = unlimited). */
+  pierce?: number;
+  /** Bigger visual radius/glow (mega beam, full charge shot). */
+  big?: boolean;
+  /** Set for prism-split beams — must match a Sensor's color to light it. */
+  beamColor?: BeamColor;
+  /** Fired exactly on the beat — bonus damage/score, special fx. */
+  perfect?: boolean;
+}
 
 export class Laser {
   id: string;
@@ -13,19 +24,25 @@ export class Laser {
   color: string;
   radius: number;
   life: number;
-  mega: boolean;
+  big: boolean;
+  pierce: number;
+  beamColor: BeamColor | null;
+  perfect: boolean;
   dead = false;
   trail: Vec2[] = [];
 
-  constructor(pos: Vec2, vel: Vec2, owner: LaserOwner, color: string, mega = false) {
+  constructor(pos: Vec2, vel: Vec2, owner: LaserOwner, color: string, opts: LaserOptions = {}) {
     this.id = nextId('laser');
     this.pos = { ...pos };
     this.vel = vel;
     this.owner = owner;
     this.color = color;
-    this.radius = mega ? GAME.laserRadius * 2.2 : GAME.laserRadius;
+    this.big = opts.big ?? false;
+    this.radius = this.big ? GAME.laserRadius * 2.2 : GAME.laserRadius;
     this.life = GAME.laserLifetime;
-    this.mega = mega;
+    this.pierce = opts.pierce ?? 0;
+    this.beamColor = opts.beamColor ?? null;
+    this.perfect = opts.perfect ?? false;
   }
 
   /**
@@ -52,15 +69,17 @@ export class Laser {
         if (!circleIntersectsRect(this.pos.x, this.pos.y, this.radius, wallRect(wall))) continue;
 
         if (wall.kind === 'destructible') {
-          wall.hp -= this.mega ? 999 : 1;
+          const piercing = this.pierce > 0;
+          wall.hp -= piercing || this.perfect ? 999 : 1;
           if (wall.hp <= 0) {
             wall.destroyed = true;
             result.brokeWall = wall;
           }
-          if (!this.mega) this.dead = true;
+          if (piercing) this.pierce -= 1;
+          else this.dead = true;
           break;
         } else {
-          // Indestructible: reflect off the wall's dominant axis.
+          // Indestructible / gate: reflect off the wall's dominant axis.
           if (wall.orientation === 'h') this.vel.y *= -1;
           else this.vel.x *= -1;
           result.ricocheted = true;

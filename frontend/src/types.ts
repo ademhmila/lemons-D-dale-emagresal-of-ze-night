@@ -1,3 +1,5 @@
+import type { PhaseTag } from './config';
+
 export interface Vec2 {
   x: number;
   y: number;
@@ -15,10 +17,14 @@ export interface Rect {
 export interface WallSegment extends Rect {
   id: string;
   orientation: 'h' | 'v';
-  kind: 'destructible' | 'indestructible';
+  kind: 'destructible' | 'indestructible' | 'gate';
   hp: number;
   maxHp: number;
   destroyed: boolean;
+  /** Non-null for Phase-Shift walls: solid only while that phase is active. */
+  phaseTag: PhaseTag;
+  /** For gate walls: opens once every sensor sharing this group is lit. */
+  gateGroup: string | null;
 }
 
 export type LeaderboardCategory = 'score' | 'doors' | 'shots' | 'time' | 'walls';
@@ -31,6 +37,8 @@ export interface ScoreSubmission {
   shots: number;
   timeRemaining: number;
   wallsDestroyed: number;
+  seed?: string;
+  elapsedSeconds?: number;
 }
 
 export interface LeaderboardRow {
@@ -57,4 +65,5 @@ export interface MatchSettings {
   twoPlayer: boolean;
   nickname: string;
   nickname2?: string;
+  seed: string;
 }

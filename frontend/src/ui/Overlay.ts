@@ -1,5 +1,6 @@
 import { THEME } from '../config';
 import { fetchLeaderboard, submitScore } from '../net/api';
+import { generateSeed } from '../game/utils';
 import type { GameMode, LeaderboardCategory, MatchSettings, ScoreSubmission } from '../types';
 
 const MODE_INFO: { mode: GameMode; title: string; desc: string }[] = [
@@ -96,6 +97,25 @@ export class Overlay {
     toggleRow.appendChild(checkbox);
     toggleRow.appendChild(document.createTextNode('LOCAL 2-PLAYER  (P1: ZQSD · P2: ARROW KEYS + ENTER)'));
 
+    const seedRow = document.createElement('div');
+    seedRow.style.display = 'flex';
+    seedRow.style.gap = '8px';
+    const seedInput = document.createElement('input');
+    seedInput.className = 'neon-input';
+    seedInput.placeholder = 'MATCH SEED (optional)';
+    seedInput.maxLength = 24;
+    seedInput.style.minWidth = '200px';
+    const rollSeedBtn = document.createElement('button');
+    rollSeedBtn.className = 'neon-btn secondary';
+    rollSeedBtn.style.minWidth = '0';
+    rollSeedBtn.style.padding = '0 16px';
+    rollSeedBtn.textContent = '🎲';
+    rollSeedBtn.title = 'Random seed';
+    rollSeedBtn.onclick = () => {
+      seedInput.value = generateSeed();
+    };
+    seedRow.append(seedInput, rollSeedBtn);
+
     const startBtn = document.createElement('button');
     startBtn.className = 'neon-btn';
     startBtn.textContent = 'START RUN';
@@ -107,6 +127,7 @@ export class Overlay {
         twoPlayer: checkbox.checked,
         nickname,
         nickname2: checkbox.checked ? (nick2Row.value.trim() || 'PLAYER2') : undefined,
+        seed: seedInput.value.trim(),
       });
     };
 
@@ -118,8 +139,11 @@ export class Overlay {
     const note = document.createElement('div');
     note.className = 'small-note';
     note.textContent = 'WASD/ZQSD/ARROWS to move · Mouse to aim & shoot · Shoot orange walls for shortcuts';
+    const note2 = document.createElement('div');
+    note2.className = 'small-note';
+    note2.textContent = 'Watch for Prisms, Phase Crystals, Pact ($) & Mimic (!) doors — same seed replays the same arena';
 
-    panel.append(title, subtitle, nickRow, nick2Row, modeRow, toggleRow, startBtn, lbBtn, note);
+    panel.append(title, subtitle, nickRow, nick2Row, modeRow, toggleRow, seedRow, startBtn, lbBtn, note, note2);
   }
 
   showLeaderboard(onBack: () => void) {
@@ -206,6 +230,7 @@ export class Overlay {
     summary.innerHTML = `
       <div style="font-size:28px;color:${THEME.colors.accentPrimary}">${Math.round(result.stats.score)} PTS</div>
       <div class="small-note">Doors ${result.stats.doorsEntered} · Shots ${result.stats.shots} · Walls ${result.stats.wallsDestroyed} · Time left ${result.stats.timeRemaining.toFixed(1)}s</div>
+      <div class="small-note">Seed: ${result.stats.seed ?? '—'}</div>
       ${result.stats2 ? `<div style="margin-top:8px;font-size:20px;color:${THEME.colors.accentSecondary}">P2: ${Math.round(result.stats2.score)} PTS</div>` : ''}
     `;
 
@@ -213,9 +238,32 @@ export class Overlay {
     statusNote.className = 'small-note';
     statusNote.textContent = 'Saving score…';
 
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'neon-btn secondary';
+    copyBtn.textContent = 'COPY SUMMARY';
+    copyBtn.onclick = async () => {
+      const lines = [
+        `${THEME.title} — ${result.stats.mode.toUpperCase()} — Seed ${result.stats.seed ?? '—'}`,
+        `Score: ${Math.round(result.stats.score)} | Doors: ${result.stats.doorsEntered} | Shots: ${result.stats.shots} | Walls: ${result.stats.wallsDestroyed} | Time left: ${result.stats.timeRemaining.toFixed(1)}s`,
+      ];
+      if (result.stats2) {
+        lines.push(`P2 Score: ${Math.round(result.stats2.score)} | Doors: ${result.stats2.doorsEntered} | Shots: ${result.stats2.shots}`);
+      }
+      const text = lines.join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = 'COPIED!';
+      } catch {
+        copyBtn.textContent = 'COPY FAILED';
+      }
+      setTimeout(() => {
+        copyBtn.textContent = 'COPY SUMMARY';
+      }, 1500);
+    };
+
     const playAgainBtn = document.createElement('button');
     playAgainBtn.className = 'neon-btn';
-    playAgainBtn.textContent = 'PLAY AGAIN';
+    playAgainBtn.textContent = 'PLAY AGAIN (SAME SEED)';
     playAgainBtn.onclick = onPlayAgain;
 
     const menuBtn = document.createElement('button');
@@ -223,7 +271,7 @@ export class Overlay {
     menuBtn.textContent = 'MAIN MENU';
     menuBtn.onclick = onMenu;
 
-    panel.append(title, summary, statusNote, playAgainBtn, menuBtn);
+    panel.append(title, summary, statusNote, copyBtn, playAgainBtn, menuBtn);
 
     submitScore(result.stats).then(({ usedServer }) => {
       statusNote.textContent = usedServer ? 'Score saved to server leaderboard!' : 'Score saved locally (server offline).';

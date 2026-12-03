@@ -12,6 +12,7 @@ export interface PlayerEffects {
   speedBoost: number;
   minimapRadar: number;
   scoreMultiplier: number;
+  chargeShot: number;
 }
 
 export function freshEffects(): PlayerEffects {
@@ -25,6 +26,7 @@ export function freshEffects(): PlayerEffects {
     speedBoost: 0,
     minimapRadar: 0,
     scoreMultiplier: 0,
+    chargeShot: 0,
   };
 }
 
@@ -45,6 +47,9 @@ export class Player {
   hitFlashTime = 0;
   effects: PlayerEffects = freshEffects();
   alive = true;
+
+  /** 0..1 progress while charging a Charge Shot (holding fire). */
+  chargeLevel = 0;
 
   constructor(id: 'p1' | 'p2', pos: Vec2, color: string, keyScheme: KeyScheme, usesMouseAim: boolean) {
     this.id = id;

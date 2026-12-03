@@ -10,7 +10,16 @@ ricochet your laser instead. Walk into a **Door** (`?` = mystery) for points
 and a random effect — weapon mods, inverted controls, teleport, shield, speed
 boost, radar, and more. Cross the **Cyan → Rose → Yellow** doors in order for
 a combo reward (Mega Laser or 2x Score). Avoid — or shoot first — the patrol/
-chase laser bots.
+chase laser bots. On top of that, the maze can hide **Phase-Shift Dimensions**,
+light-splitting **Prisms**, a **Time-Echo** door that clones your last few
+seconds of play, and an arena-wide **beat pulse** that rewards shooting right
+on the beat — see "Signature mechanics" below.
+
+The whole run is reproducible: every arena is generated from a **Match
+Seed**. Type one in on the main menu, roll a random one with 🎲, or leave it
+blank for a random seed — the same seed always lays out the same maze, doors,
+prisms and crystals, so you can race a friend on an identical arena or replay
+your own run with "PLAY AGAIN (SAME SEED)".
 
 ## Project structure
 
@@ -49,6 +58,10 @@ npm run dev:backend
 npm run dev:frontend
 ```
 
+> These `npm run ...` scripts are defined in `lemmons/package.json`, so the
+> terminal's working directory must be the `lemmons` folder itself (not its
+> parent) — `cd` into it first if you get a "Missing script" error.
+
 ## Controls
 
 - **Move**: `WASD` / `ZQSD` / Arrow keys (single player accepts all three)
@@ -56,7 +69,12 @@ npm run dev:frontend
 - **Local 2-Player**: toggle it on the main menu — P1 uses `ZQSD` to move and
   the mouse to aim/shoot; P2 uses Arrow Keys to move and `Enter` to fire
   (aims in their last movement direction)
-- **Mute**: speaker icon, top right, during a run
+- **Mute**: speaker icon, top right, during a run (mutes SFX and the
+  background music together)
+
+All audio — SFX and a looping synthwave background track — is synthesized
+live with the Web Audio API (`frontend/src/game/AudioEngine.ts`). There are
+no audio asset files to download or ship.
 
 ## Game modes
 
@@ -65,10 +83,61 @@ npm run dev:frontend
 - **Survival** — no exit goal; survive 120s against waves of bots that keep
   arriving, bank as much score as you can
 
+The main menu title screen isn't idle — it runs a lightweight **Attract
+Mode** demo (its own mini maze, bots and lasers) behind the menu panel while
+you decide what to play.
+
+## Signature mechanics
+
+- **Phase-Shift Dimensions** — some indestructible walls only exist in one
+  of two phases, **Cyan** or **Magenta** (shown in the HUD phase badge).
+  Walk over a glowing **Phase Crystal** to flip the arena's phase and open
+  up situational shortcuts. The baseline path to the exit never depends on
+  phase — crystals only ever add detours, never block the only way through.
+- **Prisms, Sensors & Gates** — fire a plain (non-colored) laser into a
+  **Prism** and it splits into three colored beams (cyan / magenta /
+  yellow). Land a colored beam on the matching **Sensor** to light it; once
+  every sensor in a gate group is lit, the **Gate** walls tied to that group
+  are blown open.
+  Charged Shot and Mega Laser can also trigger prisms.
+- **Time-Echo Clone Door** — walking into one records 4 seconds of your own
+  movement, aim and fire inputs, then spawns a **Ghost** that replays them
+  from the door for the next 4 seconds, firing lasers that score exactly
+  like your own shots.
+- **Beat-Synced Arena Pulse** — the whole arena glows in time with a
+  128 BPM pulse. Fire right on the beat (the HUD flashes at the "Perfect"
+  window) for an instant-break shot, bonus score and a distinct sting.
+- **Charge Shot** — hold the fire button to charge up (visible as a
+  charging ring around your ship); release for a piercing shot that can
+  punch through multiple destructible walls in a line instead of stopping
+  at the first one.
+- **Pact Doors** (`$`) — a 50/50 gamble that trades score for time left, or
+  time left for score.
+- **Mimic Doors** (`!`) — a 50/50 trick: either a decoy bot spawns nearby,
+  or the real exit silently relocates and an arrow indicator points you to
+  its new position.
+
+## Match Seed & replay
+
+Every arena, door layout, prism/sensor/gate chain and phase-crystal
+placement is derived from a single string seed (`generateMaze(seed, ...)`
+in [`frontend/src/game/Maze.ts`](frontend/src/game/Maze.ts)). Live-match
+randomness — bot wander decisions, which random effect a mystery door
+rolls, chaos-mode ticks — is **not** seeded, so two runs on the same seed
+have an identical arena but can still play out differently.
+
+After a run, the game-over screen shows the seed and a **COPY SUMMARY**
+button that copies a shareable plain-text recap (score, doors, shots,
+walls, time left, seed) to the clipboard.
+
 ## Leaderboard categories
 
 Best Score, Doors Entered, Shots Fired, Best Time Left, Walls Destroyed —
 all served from `GET /api/leaderboards` and written via `POST /api/scores`.
+Submissions include the match seed and elapsed run time, and the backend
+runs basic sanity checks (`validateSanity` in
+[`backend/server.js`](backend/server.js)) that reject scores with an
+impossible run duration or wildly implausible stats before they're saved.
 
 ## Retheming
 

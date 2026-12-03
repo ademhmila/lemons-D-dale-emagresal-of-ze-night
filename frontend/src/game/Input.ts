@@ -3,8 +3,10 @@ import type { Vec2 } from '../types';
 export class InputManager {
   private keys = new Set<string>();
   private justPressed = new Set<string>();
+  private justReleased = new Set<string>();
   mouse: Vec2 = { x: 0, y: 0 };
   mouseDown = false;
+  mouseJustReleased = false;
 
   private canvas: HTMLCanvasElement;
 
@@ -33,6 +35,7 @@ export class InputManager {
   };
 
   private onKeyUp = (e: KeyboardEvent) => {
+    if (this.keys.has(e.code)) this.justReleased.add(e.code);
     this.keys.delete(e.code);
   };
 
@@ -47,7 +50,10 @@ export class InputManager {
   };
 
   private onMouseUp = (e: MouseEvent) => {
-    if (e.button === 0) this.mouseDown = false;
+    if (e.button === 0) {
+      if (this.mouseDown) this.mouseJustReleased = true;
+      this.mouseDown = false;
+    }
   };
 
   isDown(code: string): boolean {
@@ -58,9 +64,15 @@ export class InputManager {
     return this.justPressed.has(code);
   }
 
+  wasJustReleased(code: string): boolean {
+    return this.justReleased.has(code);
+  }
+
   /** Call once per frame after all systems have read justPressed state. */
   endFrame() {
     this.justPressed.clear();
+    this.justReleased.clear();
+    this.mouseJustReleased = false;
   }
 
   /** Movement vector for a given key scheme, normalized. */

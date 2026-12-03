@@ -13,6 +13,7 @@ const EFFECT_LABELS: Record<string, string> = {
   speedBoost: 'SPEED BOOST',
   minimapRadar: 'RADAR ONLINE',
   scoreMultiplier: '2x SCORE',
+  chargeShot: 'CHARGE SHOT',
 };
 
 const EFFECT_MAX: Record<string, number> = {
@@ -25,6 +26,7 @@ const EFFECT_MAX: Record<string, number> = {
   speedBoost: 10,
   minimapRadar: 20,
   scoreMultiplier: 15,
+  chargeShot: 14,
 };
 
 export interface HudState {
@@ -37,6 +39,8 @@ export interface HudState {
   sequenceProgress: number; // 0..3
   twoPlayer: boolean;
   score2?: number;
+  phase: 'cyan' | 'magenta';
+  chargeLevel: number;
 }
 
 export class HUD {
@@ -52,9 +56,13 @@ export class HUD {
   private minimapCanvas: HTMLCanvasElement;
   private minimapCtx: CanvasRenderingContext2D;
   private sequenceBox: HTMLElement;
+  private phaseBadge: HTMLElement;
+  private seedBadge: HTMLElement;
+  private flashBox: HTMLElement;
+  private flashTimeout: ReturnType<typeof setTimeout> | null = null;
   onMuteToggle: (() => void) | null = null;
 
-  constructor(private container: HTMLElement, twoPlayer: boolean) {
+  constructor(private container: HTMLElement, twoPlayer: boolean, seed: string) {
     this.root = document.createElement('div');
     this.root.id = 'hud';
 
@@ -108,8 +116,42 @@ export class HUD {
     this.minimapCanvas.height = 140;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
 
-    this.root.append(top, this.effectsBox, this.sequenceBox, this.warningBox, muteBtn, this.minimapCanvas);
+    this.phaseBadge = document.createElement('div');
+    this.phaseBadge.className = 'hud-stat';
+    this.phaseBadge.style.position = 'absolute';
+    this.phaseBadge.style.top = '0';
+    this.phaseBadge.style.right = twoPlayer ? '150px' : '0';
+    this.phaseBadge.innerHTML = `<div class="label">PHASE</div><div class="value">CYAN</div>`;
+
+    this.seedBadge = document.createElement('div');
+    this.seedBadge.className = 'small-note';
+    this.seedBadge.style.position = 'absolute';
+    this.seedBadge.style.bottom = '16px';
+    this.seedBadge.style.left = '50%';
+    this.seedBadge.style.transform = 'translateX(-50%)';
+    this.seedBadge.textContent = `SEED: ${seed}`;
+
+    this.flashBox = document.createElement('div');
+    this.flashBox.className = 'hud-warning';
+    this.flashBox.style.display = 'none';
+    this.flashBox.style.top = '38%';
+
+    this.root.append(
+      top, this.effectsBox, this.sequenceBox, this.warningBox, this.flashBox,
+      muteBtn, this.minimapCanvas, this.phaseBadge, this.seedBadge,
+    );
     container.appendChild(this.root);
+  }
+
+  flashMessage(text: string, color: string, durationMs = 1300) {
+    this.flashBox.textContent = text;
+    this.flashBox.style.color = color;
+    this.flashBox.style.textShadow = `0 0 16px ${color}`;
+    this.flashBox.style.display = 'block';
+    if (this.flashTimeout) clearTimeout(this.flashTimeout);
+    this.flashTimeout = setTimeout(() => {
+      this.flashBox.style.display = 'none';
+    }, durationMs);
   }
 
   private makeStat(label: string, value: string): HTMLElement {
@@ -170,6 +212,10 @@ export class HUD {
 
     this.warningBox.style.display = state.effects.invertedControls > 0 ? 'block' : 'none';
     this.warningBox.textContent = 'CONTROLS INVERTED!';
+
+    const phaseColor = state.phase === 'cyan' ? THEME.colors.phaseCyan : THEME.colors.phaseMagenta;
+    this.phaseBadge.style.borderColor = phaseColor;
+    this.setValue(this.phaseBadge, state.phase.toUpperCase());
   }
 
   renderMinimap(maze: MazeResult, players: Player[], bots: Bot[], radarActive: boolean) {

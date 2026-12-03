@@ -1,6 +1,6 @@
-import { GAME, DOOR_EFFECTS, DoorEffectType, SequenceColor } from '../config';
+import { GAME, DOOR_EFFECTS, DoorEffectType, SequenceColor, DoorKind, PhaseTag, BeamColor } from '../config';
 import type { Rect, Vec2, WallSegment } from '../types';
-import { nextId, randInt, weightedChoice } from './utils';
+import { chance, nextId, randInt, randRange, resetRandom, setSeed, weightedChoice } from './utils';
 
 interface Cell {
   visited: boolean;
@@ -11,12 +11,33 @@ export interface Door {
   id: string;
   pos: Vec2;
   radius: number;
-  mystery: boolean;
+  kind: DoorKind;
   sequenceColor: SequenceColor | null;
   sequenceIndex: number | null; // 0,1,2 for cyan->rose->yellow
-  triggered: boolean;
   cooldownLeft: number;
   pulsePhase: number;
+}
+
+export interface Prism {
+  id: string;
+  pos: Vec2;
+  radius: number;
+}
+
+export interface Sensor {
+  id: string;
+  pos: Vec2;
+  radius: number;
+  color: BeamColor;
+  gateGroup: string;
+  lit: boolean;
+}
+
+export interface PhaseCrystal {
+  id: string;
+  pos: Vec2;
+  radius: number;
+  phase: 'cyan' | 'magenta';
 }
 
 export interface MazeResult {
@@ -27,6 +48,9 @@ export interface MazeResult {
   height: number;
   walls: WallSegment[];
   doors: Door[];
+  prisms: Prism[];
+  sensors: Sensor[];
+  phaseCrystals: PhaseCrystal[];
   spawn: Vec2;
   spawn2: Vec2;
   exit: Vec2;
@@ -98,7 +122,19 @@ function bfsDistances(grid: Cell[][], start: [number, number]): number[][] {
   return dist;
 }
 
-export function generateMaze(cols = GAME.mazeCols, rows = GAME.mazeRows, cellSize = GAME.cellSize): MazeResult {
+/** @param seed Match Seed — same seed + same dimensions reproduces the same arena. */
+export function generateMaze(seed: string, cols = GAME.mazeCols, rows = GAME.mazeRows, cellSize = GAME.cellSize): MazeResult {
+  setSeed(seed);
+  try {
+    return buildMaze(cols, rows, cellSize);
+  } finally {
+    // Live-match randomness (bot wander, door-effect rolls, chaos ticks) stays
+    // naturally random across replays of the same seed.
+    resetRandom();
+  }
+}
+
+function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
   const grid = carve(cols, rows);
   const width = cols * cellSize;
   const height = rows * cellSize;
@@ -131,20 +167,31 @@ export function generateMaze(cols = GAME.mazeCols, rows = GAME.mazeRows, cellSiz
   // --- Walls ---
   // Build walls from two sources: (a) border perimeter, always indestructible,
   // (b) interior edges that the carver left standing, randomly split between
-  // destructible (shortcut) and indestructible (ricochet) walls.
+  // destructible (shortcut) and indestructible (ricochet) walls. A handful of
+  // the interior indestructible walls are then repurposed below as Phase-Shift
+  // walls or Gates.
   const walls: WallSegment[] = [];
+  const interiorIndestructible: WallSegment[] = [];
   const thickness = 8;
 
-  const pushWall = (x: number, y: number, w: number, h: number, orientation: 'h' | 'v', kind: 'destructible' | 'indestructible') => {
+  const pushWall = (
+    x: number, y: number, w: number, h: number, orientation: 'h' | 'v',
+    kind: 'destructible' | 'indestructible', interior: boolean,
+  ) => {
     const maxHp = kind === 'destructible' ? GAME.destructibleWallHp : Infinity;
-    walls.push({ id: nextId('wall'), x, y, w, h, orientation, kind, hp: maxHp, maxHp, destroyed: false });
+    const wall: WallSegment = {
+      id: nextId('wall'), x, y, w, h, orientation, kind, hp: maxHp, maxHp, destroyed: false,
+      phaseTag: null, gateGroup: null,
+    };
+    walls.push(wall);
+    if (interior && kind === 'indestructible') interiorIndestructible.push(wall);
   };
 
   // Perimeter (indestructible, defines the arena bounds).
-  pushWall(-thickness / 2, -thickness / 2, width + thickness, thickness, 'h', 'indestructible'); // top
-  pushWall(-thickness / 2, height - thickness / 2, width + thickness, thickness, 'h', 'indestructible'); // bottom
-  pushWall(-thickness / 2, -thickness / 2, thickness, height + thickness, 'v', 'indestructible'); // left
-  pushWall(width - thickness / 2, -thickness / 2, thickness, height + thickness, 'v', 'indestructible'); // right
+  pushWall(-thickness / 2, -thickness / 2, width + thickness, thickness, 'h', 'indestructible', false); // top
+  pushWall(-thickness / 2, height - thickness / 2, width + thickness, thickness, 'h', 'indestructible', false); // bottom
+  pushWall(-thickness / 2, -thickness / 2, thickness, height + thickness, 'v', 'indestructible', false); // left
+  pushWall(width - thickness / 2, -thickness / 2, thickness, height + thickness, 'v', 'indestructible', false); // right
 
   // Interior edges still "walled" by the carver.
   for (let y = 0; y < rows; y++) {
@@ -153,60 +200,133 @@ export function generateMaze(cols = GAME.mazeCols, rows = GAME.mazeRows, cellSiz
       const center = cellCenters[y][x];
 
       if (cell.walls.E && x < cols - 1) {
-        const kind = Math.random() < 0.26 ? 'destructible' : 'indestructible';
-        pushWall(center.x + cellSize / 2 - thickness / 2, center.y - cellSize / 2, thickness, cellSize, 'v', kind);
+        const kind = chance(0.26) ? 'destructible' : 'indestructible';
+        pushWall(center.x + cellSize / 2 - thickness / 2, center.y - cellSize / 2, thickness, cellSize, 'v', kind, true);
       }
       if (cell.walls.S && y < rows - 1) {
-        const kind = Math.random() < 0.26 ? 'destructible' : 'indestructible';
-        pushWall(center.x - cellSize / 2, center.y + cellSize / 2 - thickness / 2, cellSize, thickness, 'h', kind);
+        const kind = chance(0.26) ? 'destructible' : 'indestructible';
+        pushWall(center.x - cellSize / 2, center.y + cellSize / 2 - thickness / 2, cellSize, thickness, 'h', kind, true);
       }
     }
   }
 
-  // --- Doors ---
-  // Pick interior cells away from spawn/exit for doors. 3 are the fixed
-  // color-sequence doors (cyan -> rose -> yellow); the rest are mystery
-  // doors with a randomized effect rolled at trigger time.
+  // Phase-Shift walls: a subset of interior indestructible walls become
+  // phase-gated. A wall tagged 'cyan' is solid while the active phase is
+  // cyan and passable while it's magenta (and vice-versa). Baseline
+  // connectivity already comes from the carved spanning tree, so this only
+  // ever *adds* situational shortcuts — it never blocks the exit.
+  for (const wall of interiorIndestructible) {
+    if (chance(0.16)) {
+      wall.phaseTag = chance(0.5) ? 'cyan' : 'magenta';
+    }
+  }
+
+  // --- Occupied-cell bookkeeping for doors/prisms/sensors/crystals/bots ---
+  const occupied = new Set<string>();
+  const key = (c: [number, number]) => `${c[0]},${c[1]}`;
+  occupied.add(key([0, 0]));
+  occupied.add(key([Math.min(1, cols - 1), 0]));
+  occupied.add(key(farthest));
+
   const candidates: [number, number][] = [];
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
-      const isSpawn = (x === 0 && y === 0) || (x === Math.min(1, cols - 1) && y === 0);
-      const isExit = x === farthest[0] && y === farthest[1];
-      if (!isSpawn && !isExit && dist[y][x] > 2) candidates.push([x, y]);
+      if (!occupied.has(key([x, y])) && dist[y][x] > 2) candidates.push([x, y]);
     }
   }
-
   for (let i = candidates.length - 1; i > 0; i--) {
     const j = randInt(0, i);
     [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
   }
 
-  const doorCount = Math.min(candidates.length, Math.round((cols * rows) / 14) + 6);
-  const chosen = candidates.slice(0, doorCount);
+  const takeCell = (): [number, number] | null => {
+    while (candidates.length > 0) {
+      const c = candidates.shift()!;
+      if (occupied.has(key(c))) continue;
+      occupied.add(key(c));
+      return c;
+    }
+    return null;
+  };
 
-  const doors: Door[] = chosen.map((c, idx) => {
-    const isSequence = idx < 3;
+  // --- Doors --- (sequence x3, then a mix of mystery / pact / mimic)
+  const doorCount = Math.min(candidates.length, Math.round((cols * rows) / 14) + 6);
+  const doors: Door[] = [];
+  for (let idx = 0; idx < doorCount; idx++) {
+    const c = takeCell();
+    if (!c) break;
     const pos = cellCenters[c[1]][c[0]];
-    return {
+    let kind: DoorKind;
+    if (idx < 3) kind = 'sequence';
+    else {
+      const roll = randRange(0, 1);
+      kind = roll < 0.65 ? 'mystery' : roll < 0.84 ? 'pact' : 'mimic';
+    }
+    doors.push({
       id: nextId('door'),
       pos: { ...pos },
       radius: GAME.doorRadius,
-      mystery: !isSequence,
-      sequenceColor: isSequence ? (['cyan', 'rose', 'yellow'] as const)[idx] : null,
-      sequenceIndex: isSequence ? idx : null,
-      triggered: false,
+      kind,
+      sequenceColor: kind === 'sequence' ? (['cyan', 'rose', 'yellow'] as const)[idx] : null,
+      sequenceIndex: kind === 'sequence' ? idx : null,
       cooldownLeft: 0,
-      pulsePhase: Math.random() * Math.PI * 2,
-    };
+      pulsePhase: randRange(0, Math.PI * 2),
+    });
+  }
+
+  // --- Prism + color sensors + gate ---
+  // One prism splits an incoming laser into cyan/magenta/yellow beams; light
+  // all three matching sensors to pop open the gate wall(s).
+  const prisms: Prism[] = [];
+  const sensors: Sensor[] = [];
+  const prismCell = takeCell();
+  if (prismCell) {
+    prisms.push({ id: nextId('prism'), pos: { ...cellCenters[prismCell[1]][prismCell[0]] }, radius: GAME.prismRadius });
+    const gateGroup = 'gate_1';
+    const colors: BeamColor[] = ['cyan', 'magenta', 'yellow'];
+    for (const color of colors) {
+      const c = takeCell();
+      if (!c) break;
+      sensors.push({
+        id: nextId('sensor'), pos: { ...cellCenters[c[1]][c[0]] }, radius: GAME.sensorRadius,
+        color, gateGroup, lit: false,
+      });
+    }
+    // Repurpose up to 2 interior indestructible walls (not already phase-tagged)
+    // as the gate this sensor trio controls.
+    const gateCandidates = interiorIndestructible.filter((w) => !w.phaseTag);
+    for (let i = gateCandidates.length - 1; i > 0; i--) {
+      const j = randInt(0, i);
+      [gateCandidates[i], gateCandidates[j]] = [gateCandidates[j], gateCandidates[i]];
+    }
+    for (const wall of gateCandidates.slice(0, 2)) {
+      wall.kind = 'gate';
+      wall.gateGroup = gateGroup;
+    }
+  }
+
+  // --- Phase crystals --- one per phase, flips the active phase on contact.
+  const phaseCrystals: PhaseCrystal[] = [];
+  (['cyan', 'magenta'] as const).forEach((phase) => {
+    const c = takeCell();
+    if (c) phaseCrystals.push({ id: nextId('crystal'), pos: { ...cellCenters[c[1]][c[0]] }, radius: 16, phase });
   });
 
   // --- Bot spawns ---
-  // Pick cells reasonably far from player spawn, excluding cells already used for doors.
-  const remaining = candidates.slice(doorCount);
-  const botCandidates = remaining.filter((c) => dist[c[1]][c[0]] > 4);
-  const botSpawns = (botCandidates.length >= GAME.botCount ? botCandidates : remaining)
-    .slice(0, GAME.botCount)
-    .map((c) => ({ ...cellCenters[c[1]][c[0]] }));
+  const botCandidates = candidates.filter((c) => !occupied.has(key(c)) && dist[c[1]][c[0]] > 4);
+  const chosenBotCells: [number, number][] = [];
+  for (const c of botCandidates) {
+    if (chosenBotCells.length >= GAME.botCount) break;
+    if (occupied.has(key(c))) continue;
+    occupied.add(key(c));
+    chosenBotCells.push(c);
+  }
+  while (chosenBotCells.length < GAME.botCount) {
+    const c = takeCell();
+    if (!c) break;
+    chosenBotCells.push(c);
+  }
+  const botSpawns = chosenBotCells.map((c) => ({ ...cellCenters[c[1]][c[0]] }));
 
   const neighbors: Vec2[][][] = Array.from({ length: rows }, (_, y) =>
     Array.from({ length: cols }, (_, x) => {
@@ -221,7 +341,10 @@ export function generateMaze(cols = GAME.mazeCols, rows = GAME.mazeRows, cellSiz
     }),
   );
 
-  return { cols, rows, cellSize, width, height, walls, doors, spawn, spawn2, exit, botSpawns, cellCenters, neighbors };
+  return {
+    cols, rows, cellSize, width, height, walls, doors, prisms, sensors, phaseCrystals,
+    spawn, spawn2, exit, botSpawns, cellCenters, neighbors,
+  };
 }
 
 export function rollDoorEffect(): { type: DoorEffectType; label: string; duration: number } {
@@ -231,4 +354,9 @@ export function rollDoorEffect(): { type: DoorEffectType; label: string; duratio
 
 export function wallRect(w: WallSegment): Rect {
   return { x: w.x, y: w.y, w: w.w, h: w.h };
+}
+
+/** Walls currently solid, given the active Phase-Shift dimension. */
+export function activeWalls(walls: WallSegment[], phase: PhaseTag): WallSegment[] {
+  return walls.filter((w) => !w.destroyed && (!w.phaseTag || w.phaseTag === phase));
 }

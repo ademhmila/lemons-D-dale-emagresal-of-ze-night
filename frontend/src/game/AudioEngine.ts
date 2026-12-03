@@ -142,4 +142,64 @@ export class AudioEngine {
   timeUp() {
     this.tone(400, 100, 0.6, 'sawtooth', 0.3);
   }
+
+  perfectBeat() {
+    this.tone(1200, 1800, 0.1, 'square', 0.3);
+    this.tone(1800, 2400, 0.08, 'sine', 0.2, 0.05);
+  }
+
+  gateOpen() {
+    this.tone(220, 1200, 0.5, 'sawtooth', 0.28);
+    this.noise(0.3, 0.2, 0, 3000);
+  }
+
+  phaseShift() {
+    this.tone(1000, 300, 0.25, 'sine', 0.2);
+    this.tone(300, 1000, 0.25, 'sine', 0.2, 0.1);
+  }
+
+  echoSpawn() {
+    this.tone(260, 520, 0.4, 'triangle', 0.2);
+    this.tone(520, 260, 0.4, 'triangle', 0.15, 0.1);
+  }
+
+  decoyBot() {
+    this.tone(150, 400, 0.2, 'square', 0.22);
+  }
+
+  pact() {
+    this.tone(700, 500, 0.1, 'triangle', 0.22, 0);
+    this.tone(500, 700, 0.1, 'triangle', 0.22, 0.1);
+  }
+
+  sensorLit() {
+    this.tone(900, 1300, 0.14, 'sine', 0.22);
+  }
+
+  // --- Optional synthwave background loop (zero external assets) ---
+  private musicTimer: ReturnType<typeof setInterval> | null = null;
+  private musicStep = 0;
+
+  startMusic(bpm: number) {
+    if (this.musicTimer) return;
+    const beatSec = 60 / bpm;
+    const bassNotes = [110, 110, 130.81, 98];
+    const padNotes = [220, 261.63, 196, 293.66];
+    this.musicStep = 0;
+    this.musicTimer = setInterval(() => {
+      const i = this.musicStep % bassNotes.length;
+      this.tone(bassNotes[i], bassNotes[i] * 0.98, beatSec * 0.85, 'sawtooth', 0.07);
+      if (this.musicStep % 2 === 0) {
+        this.tone(padNotes[i], padNotes[i], beatSec * 1.6, 'triangle', 0.035);
+      }
+      this.musicStep += 1;
+    }, beatSec * 1000);
+  }
+
+  stopMusic() {
+    if (this.musicTimer) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
 }

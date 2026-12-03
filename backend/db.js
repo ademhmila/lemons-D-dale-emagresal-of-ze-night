@@ -19,6 +19,8 @@ db.exec(`
     shots INTEGER NOT NULL DEFAULT 0,
     time_remaining REAL NOT NULL DEFAULT 0,
     walls_destroyed INTEGER NOT NULL DEFAULT 0,
+    seed TEXT,
+    elapsed_seconds REAL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
@@ -33,8 +35,8 @@ const CATEGORY_COLUMNS = {
 
 export function insertScore(entry) {
   const stmt = db.prepare(`
-    INSERT INTO scores (nickname, mode, score, doors_entered, shots, time_remaining, walls_destroyed)
-    VALUES (@nickname, @mode, @score, @doorsEntered, @shots, @timeRemaining, @wallsDestroyed)
+    INSERT INTO scores (nickname, mode, score, doors_entered, shots, time_remaining, walls_destroyed, seed, elapsed_seconds)
+    VALUES (@nickname, @mode, @score, @doorsEntered, @shots, @timeRemaining, @wallsDestroyed, @seed, @elapsedSeconds)
   `);
   const info = stmt.run({
     nickname: entry.nickname,
@@ -44,6 +46,8 @@ export function insertScore(entry) {
     shots: entry.shots ?? 0,
     timeRemaining: entry.timeRemaining ?? 0,
     wallsDestroyed: entry.wallsDestroyed ?? 0,
+    seed: entry.seed ?? null,
+    elapsedSeconds: entry.elapsedSeconds ?? null,
   });
   return info.lastInsertRowid;
 }
@@ -52,7 +56,8 @@ export function getLeaderboard(category = 'score', mode = null, limit = 10) {
   const column = CATEGORY_COLUMNS[category] ?? 'score';
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 10));
   let query = `SELECT nickname, mode, score, doors_entered AS doorsEntered, shots,
-                      time_remaining AS timeRemaining, walls_destroyed AS wallsDestroyed, created_at AS createdAt
+                      time_remaining AS timeRemaining, walls_destroyed AS wallsDestroyed,
+                      seed, elapsed_seconds AS elapsedSeconds, created_at AS createdAt
                FROM scores`;
   const params = [];
   if (mode) {
