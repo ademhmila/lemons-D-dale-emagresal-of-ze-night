@@ -1,0 +1,73 @@
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const dataDir = path.join(__dirname, 'data');
+if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+
+export const db = new Database(path.join(dataDir, 'scores.db'));
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS scores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nickname TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'classic',
+    score INTEGER NOT NULL DEFAULT 0,
+    doors_entered INTEGER NOT NULL DEFAULT 0,
+    shots INTEGER NOT NULL DEFAULT 0,
+    time_remaining REAL NOT NULL DEFAULT 0,
+    walls_destroyed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+const CATEGORY_COLUMNS = {
+  score: 'score',
+  doors: 'doors_entered',
+  shots: 'shots',
+  time: 'time_remaining',
+  walls: 'walls_destroyed',
+};
+
+export function insertScore(entry) {
+  const stmt = db.prepare(`
+    INSERT INTO scores (nickname, mode, score, doors_entered, shots, time_remaining, walls_destroyed)
+    VALUES (@nickname, @mode, @score, @doorsEntered, @shots, @timeRemaining, @wallsDestroyed)
+  `);
+  const info = stmt.run({
+    nickname: entry.nickname,
+    mode: entry.mode ?? 'classic',
+    score: entry.score ?? 0,
+    doorsEntered: entry.doorsEntered ?? 0,
+    shots: entry.shots ?? 0,
+    timeRemaining: entry.timeRemaining ?? 0,
+    wallsDestroyed: entry.wallsDestroyed ?? 0,
+  });
+  return info.lastInsertRowid;
+}
+
+export function getLeaderboard(category = 'score', mode = null, limit = 10) {
+  const column = CATEGORY_COLUMNS[category] ?? 'score';
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 10));
+  let query = `SELECT nickname, mode, score, doors_entered AS doorsEntered, shots,
+                      time_remaining AS timeRemaining, walls_destroyed AS wallsDestroyed, created_at AS createdAt
+               FROM scores`;
+  const params = [];
+  if (mode) {
+    query += ` WHERE mode = ?`;
+    params.push(mode);
+  }
+  query += ` ORDER BY ${column} DESC LIMIT ?`;
+  params.push(safeLimit);
+  return db.prepare(query).all(...params);
+}
+
+export function getAllLeaderboards(mode = null, limit = 10) {
+  const result = {};
+  for (const category of Object.keys(CATEGORY_COLUMNS)) {
+    result[category] = getLeaderboard(category, mode, limit);
+  }
+  return result;
+}

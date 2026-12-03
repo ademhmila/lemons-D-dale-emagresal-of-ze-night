@@ -1,0 +1,60 @@
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export type GameMode = 'classic' | 'chaos' | 'survival';
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface WallSegment extends Rect {
+  id: string;
+  orientation: 'h' | 'v';
+  kind: 'destructible' | 'indestructible';
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+}
+
+export type LeaderboardCategory = 'score' | 'doors' | 'shots' | 'time' | 'walls';
+
+export interface ScoreSubmission {
+  nickname: string;
+  mode: GameMode;
+  score: number;
+  doorsEntered: number;
+  shots: number;
+  timeRemaining: number;
+  wallsDestroyed: number;
+}
+
+export interface LeaderboardRow {
+  nickname: string;
+  mode: GameMode;
+  score: number;
+  doorsEntered: number;
+  shots: number;
+  timeRemaining: number;
+  wallsDestroyed: number;
+  createdAt: string;
+}
+
+export interface RunStats {
+  score: number;
+  doorsEntered: number;
+  shots: number;
+  wallsDestroyed: number;
+  startTime: number;
+}
+
+export interface MatchSettings {
+  mode: GameMode;
+  twoPlayer: boolean;
+  nickname: string;
+  nickname2?: string;
+}
