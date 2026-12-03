@@ -3,17 +3,17 @@
  * whole game (e.g. for a national challenge) without touching game logic.
  */
 export const THEME = {
-  title: 'NEON LASER MAZE',
-  subtitle: 'National Challenge Edition',
+  title: 'DÉDALE DU MUSÉE 2046',
+  subtitle: "Musée des Réussites de l'Humanité · 20e Édition",
   colors: {
-    background: '#05040a',
+    background: '#060814',
     grid: 'rgba(255,255,255,0.035)',
-    accentPrimary: '#00f0ff', // cyan
-    accentSecondary: '#ff2bd6', // rose/pink
-    accentTertiary: '#ffe600', // yellow
+    accentPrimary: '#00f0ff', // cyan futur 2046
+    accentSecondary: '#ff2bd6', // magenta temporel
+    accentTertiary: '#ffd166', // or du musée (20e édition)
     danger: '#ff3860',
     success: '#39ff88',
-    wallIndestructible: '#4d5bff',
+    wallIndestructible: '#3e54ff',
     wallDestructible: '#ff8a00',
     gate: '#ffffff',
     exit: '#39ff88',
@@ -21,7 +21,7 @@ export const THEME = {
     player2: '#ff2bd6',
     bot: '#ff3860',
     ghost: '#c9b6ff',
-    pact: '#ffb020',
+    pact: '#ffd166',
     mimic: '#b26bff',
     phaseCyan: '#00f0ff',
     phaseMagenta: '#ff2bd6',
@@ -29,6 +29,52 @@ export const THEME = {
     textDim: 'rgba(234,252,255,0.6)',
   },
 };
+
+export type CharacterId = 'explorateur' | 'surfeur' | 'dev404' | 'conservateur';
+
+export interface CharacterDef {
+  id: CharacterId;
+  name: string;
+  badge: string;
+  tag: string;
+  color: string;
+  accent: string;
+}
+
+export const CHARACTERS: CharacterDef[] = [
+  {
+    id: 'explorateur',
+    name: 'EXPLORATEUR 2046',
+    badge: '🧭',
+    tag: 'Visière holo · Sujet 2018',
+    color: '#00f0ff',
+    accent: '#9cfbff',
+  },
+  {
+    id: 'surfeur',
+    name: 'SURFEUR SPATIAL',
+    badge: '🏄',
+    tag: 'Ondes plasma · Sujet 2020',
+    color: '#ff2bd6',
+    accent: '#ffa6ef',
+  },
+  {
+    id: 'dev404',
+    name: 'DEV-404',
+    badge: '💻',
+    tag: 'Mode Nuit de l’Info · >_',
+    color: '#39ff88',
+    accent: '#b4ffd3',
+  },
+  {
+    id: 'conservateur',
+    name: 'CONSERVATEUR CYBER',
+    badge: '🛡️',
+    tag: 'Armure Or · Double canon',
+    color: '#ffd166',
+    accent: '#fff0b8',
+  },
+];
 
 export const GAME = {
   cellSize: 56,
@@ -84,19 +130,19 @@ export type DoorEffectType =
   | 'time_echo';
 
 export const DOOR_EFFECTS: { type: DoorEffectType; label: string; duration: number; weight: number }[] = [
-  { type: 'score_plus', label: '+250 PTS', duration: 0, weight: 3 },
-  { type: 'score_minus', label: '-150 PTS', duration: 0, weight: 2 },
-  { type: 'invert_points', label: 'INVERTED PTS', duration: 10, weight: 1 },
-  { type: 'invert_controls', label: 'INVERTED CONTROLS', duration: 6, weight: 2 },
-  { type: 'triple_laser', label: 'TRIPLE LASER', duration: 12, weight: 2 },
-  { type: 'mega_beam', label: 'MEGA BEAM', duration: 10, weight: 1 },
-  { type: 'rapid_fire', label: 'RAPID FIRE', duration: 12, weight: 2 },
-  { type: 'charge_shot', label: 'CHARGE SHOT', duration: 14, weight: 2 },
-  { type: 'teleport', label: 'TELEPORT', duration: 0, weight: 2 },
-  { type: 'shield', label: 'SHIELD', duration: 14, weight: 1 },
-  { type: 'speed_boost', label: 'SPEED BOOST', duration: 10, weight: 2 },
-  { type: 'minimap_radar', label: 'RADAR', duration: 20, weight: 1 },
-  { type: 'time_echo', label: 'TIME-ECHO', duration: 0, weight: 1 },
+  { type: 'score_plus', label: 'ARTEFACT +250 PTS', duration: 0, weight: 3 },
+  { type: 'score_minus', label: 'ALARME -150 PTS', duration: 0, weight: 2 },
+  { type: 'invert_points', label: 'POINTS INVERSÉS', duration: 10, weight: 1 },
+  { type: 'invert_controls', label: 'PARADOXE TEMPOREL', duration: 6, weight: 2 },
+  { type: 'triple_laser', label: 'TRIPLE RAYON', duration: 12, weight: 2 },
+  { type: 'mega_beam', label: 'MÉGA FAISCEAU', duration: 10, weight: 1 },
+  { type: 'rapid_fire', label: 'CADENCE TURBO', duration: 12, weight: 2 },
+  { type: 'charge_shot', label: 'TIR CHARGÉ', duration: 14, weight: 2 },
+  { type: 'teleport', label: 'TÉLÉPORTEUR 2046', duration: 0, weight: 2 },
+  { type: 'shield', label: 'CHAMP DE FORCE', duration: 14, weight: 1 },
+  { type: 'speed_boost', label: 'PROPULSEUR', duration: 10, weight: 2 },
+  { type: 'minimap_radar', label: 'RADAR MUSÉE', duration: 20, weight: 1 },
+  { type: 'time_echo', label: 'HOLOGRAMME ECHO', duration: 0, weight: 1 },
 ];
 
 export const SEQUENCE_COLORS = ['cyan', 'rose', 'yellow'] as const;

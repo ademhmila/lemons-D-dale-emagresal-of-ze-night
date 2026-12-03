@@ -1,4 +1,4 @@
-import { BEAM_COLORS, GAME, THEME, type BeamColor, type PhaseTag } from '../config';
+import { BEAM_COLORS, CHARACTERS, GAME, THEME, type BeamColor, type CharacterId, type PhaseTag } from '../config';
 import type { GameMode, MatchSettings, ScoreSubmission, Vec2 } from '../types';
 import { AudioEngine } from './AudioEngine';
 import { BeatClock } from './BeatClock';
@@ -8,13 +8,16 @@ import { Ghost, type EchoFrame } from './Ghost';
 import { HUD, type HudState } from './HUD';
 import { InputManager } from './Input';
 import { Laser } from './Laser';
-import { activeWalls, generateMaze, rollDoorEffect, wallRect, type Door, type MazeResult } from './Maze';
+import { activeWalls, generateMaze, rollDoorEffect, wallRect, type Door, type MazeOptions, type MazeResult } from './Maze';
+import { getLevel, type LevelDef } from './levels';
 import { ParticleSystem } from './Particles';
 import { Player } from './Player';
+import { loadProgress, recordLevelResult, saveProgress, type ProgressState } from './progress';
+import { renderGuardianBot, renderPlayerCharacter } from './renderCharacters';
 import { circleRectPush, dist, generateSeed, normalize, randRange } from './utils';
 import { Overlay } from '../ui/Overlay';
 
-type GameState = 'menu' | 'playing' | 'gameover';
+type GameState = 'menu' | 'playing' | 'paused' | 'gameover';
 
 interface PlayerStats {
   score: number;
@@ -59,7 +62,10 @@ export class Game {
   private currentPhase: 'cyan' | 'magenta' = 'cyan';
   private exitIndicatorTimeLeft = 0;
 
-  private settings: MatchSettings = { mode: 'classic', twoPlayer: false, nickname: 'PLAYER1', seed: '' };
+  private settings: MatchSettings = { mode: 'classic', twoPlayer: false, nickname: 'PLAYER1', seed: '', character: 'explorateur' };
+  private currentLevel: LevelDef | null = null;
+  private progress: ProgressState = loadProgress();
+  private effectiveBpm = GAME.beatBpm;
   private timeRemaining = GAME.defaultTimer;
   private matchDuration = GAME.defaultTimer;
   private chaosTimer = 0;
@@ -88,6 +94,39 @@ export class Game {
     this.loop(performance.now());
   }
 
+  private startLevel(level: LevelDef) {
+    const nickname = localStorage.getItem('neon-laser-maze:nickname') ?? 'PLAYER1';
+    const savedChar = (localStorage.getItem('neon-laser-maze:character') as CharacterId | null) ?? 'explorateur';
+    const character = CHARACTERS.some((c) => c.id === savedChar) ? savedChar : 'explorateur';
+    this.startMatch({
+      mode: level.mode,
+      twoPlayer: false,
+      nickname,
+      seed: level.seed,
+      character,
+      levelId: level.id,
+    });
+  }
+
+  private showLevelMap() {
+    this.overlay.showLevelMap(
+      this.progress,
+      (level) => this.startLevel(level),
+      () => this.showMenu(),
+    );
+  }
+
+  private showSettings() {
+    this.overlay.showSettings(
+      this.progress.unlockAll,
+      (unlockAll) => {
+        this.progress.unlockAll = unlockAll;
+        saveProgress(this.progress);
+      },
+      () => this.showMenu(),
+    );
+  }
+
   private handleResize() {
     const rect = this.canvas.getBoundingClientRect();
     this.canvas.width = rect.width;
@@ -106,6 +145,8 @@ export class Game {
     this.overlay.showMainMenu(
       (settings) => this.startMatch(settings),
       () => this.overlay.showLeaderboard(() => this.showMenu()),
+      () => this.showLevelMap(),
+      () => this.showSettings(),
     );
   }
 
@@ -120,49 +161,96 @@ export class Game {
 
   // --------------------------------------------------------------- Match --
   private startMatch(settings: MatchSettings) {
+    const level = settings.levelId !== undefined ? getLevel(settings.levelId) ?? null : null;
+    this.currentLevel = level;
+
     const seed = settings.seed.trim() || generateSeed();
     this.settings = { ...settings, seed };
-    this.maze = generateMaze(seed, GAME.mazeCols, GAME.mazeRows, GAME.cellSize);
+    const mazeOpts: Partial<MazeOptions> = level
+      ? {
+          destructibleChance: level.destructibleChance,
+          doorKindWeights: level.doorKindWeights,
+          sequenceDoors: level.sequenceDoors,
+          phaseShift: level.phaseShift,
+          prismSensor: level.prismSensor,
+          botCount: level.botCount,
+        }
+      : {};
+    this.maze = generateMaze(
+      seed,
+      level?.cols ?? GAME.mazeCols,
+      level?.rows ?? GAME.mazeRows,
+      GAME.cellSize,
+      mazeOpts,
+    );
     this.handleResize();
     this.camera.fit(this.canvas.width, this.canvas.height, this.maze.width, this.maze.height);
 
-    const p1 = new Player('p1', this.maze.spawn, THEME.colors.player1, settings.twoPlayer ? 'zqsd' : 'wasd-or-arrows', true);
+    const charDef = CHARACTERS.find((c) => c.id === settings.character) ?? CHARACTERS[0];
+    const p1 = new Player(
+      'p1',
+      this.maze.spawn,
+      charDef.color,
+      settings.twoPlayer ? 'zqsd' : 'wasd-or-arrows',
+      true,
+      charDef.id,
+    );
     this.players = [p1];
     this.stats.set('p1', freshStats());
     this.sequenceProgress.set('p1', 0);
 
     if (settings.twoPlayer) {
-      const p2 = new Player('p2', this.maze.spawn2, THEME.colors.player2, 'arrows', false);
+      const p2Char = charDef.id === 'surfeur' ? 'explorateur' : 'surfeur';
+      const p2 = new Player('p2', this.maze.spawn2, THEME.colors.player2, 'arrows', false, p2Char);
       this.players.push(p2);
       this.stats.set('p2', freshStats());
       this.sequenceProgress.set('p2', 0);
     }
 
-    this.bots = this.maze.botSpawns.map((pos) => new Bot(pos));
+    this.bots = this.maze.botSpawns.map((pos) => new Bot(pos, level?.botSpeedMult ?? 1));
     this.lasers = [];
     this.ghosts = [];
     this.echoRecording.clear();
     this.particles.clear();
     this.currentPhase = 'cyan';
     this.exitIndicatorTimeLeft = 0;
-    this.beatClock = new BeatClock();
+    this.effectiveBpm = GAME.beatBpm * (level?.beatBpmMult ?? 1);
+    this.beatClock = new BeatClock(this.effectiveBpm);
 
-    this.matchDuration = settings.mode === 'survival' ? 120 : GAME.defaultTimer;
+    this.matchDuration = level ? level.timer : settings.mode === 'survival' ? 120 : GAME.defaultTimer;
     this.timeRemaining = this.matchDuration;
     this.chaosTimer = GAME.chaosEffectInterval;
     this.survivalElapsed = 0;
     this.nextSurvivalWave = 20;
 
     this.overlay.hide();
-    this.hud = new HUD(document.getElementById('overlay-root')!, settings.twoPlayer, seed);
+    const levelLabel = level ? `NIVEAU ${level.id} · ${level.name.toUpperCase()}` : undefined;
+    this.hud = new HUD(document.getElementById('overlay-root')!, settings.twoPlayer, seed, levelLabel);
     this.hud.onMuteToggle = () => {
       const muted = !this.audio.muted;
       this.audio.setMuted(muted);
     };
+    this.hud.onPauseClick = () => this.togglePause();
     this.hud.setSequenceDisplay([...SEQUENCE_ORDER], 0);
-    this.audio.startMusic(GAME.beatBpm);
+    this.audio.startMusic(this.effectiveBpm);
 
     this.state = 'playing';
+  }
+
+  private togglePause() {
+    if (this.state === 'playing') {
+      this.state = 'paused';
+      this.audio.stopMusic();
+      this.overlay.showPause(
+        () => this.togglePause(),
+        () => this.startMatch(this.settings),
+        () => this.showMenu(),
+      );
+    } else if (this.state === 'paused') {
+      this.overlay.hide();
+      this.audio.startMusic(this.effectiveBpm);
+      this.state = 'playing';
+    }
   }
 
   private endMatch(won: boolean) {
@@ -184,6 +272,7 @@ export class Game {
       wallsDestroyed: p1Stats.wallsDestroyed,
       seed: this.settings.seed,
       elapsedSeconds,
+      level: this.currentLevel?.id,
     };
 
     let submission2: ScoreSubmission | undefined;
@@ -200,6 +289,7 @@ export class Game {
         wallsDestroyed: p2Stats.wallsDestroyed,
         seed: this.settings.seed,
         elapsedSeconds,
+        level: this.currentLevel?.id,
       };
     }
 
@@ -207,17 +297,36 @@ export class Game {
     this.hud?.destroy();
     this.hud = null;
 
-    this.overlay.showGameOver(
-      { won, stats: submission, stats2: submission2 },
-      () => this.startMatch(this.settings),
-      () => this.showMenu(),
-    );
+    if (this.currentLevel) {
+      const level = this.currentLevel;
+      const { stars, justUnlocked } = recordLevelResult(this.progress, level, {
+        won,
+        score: p1Stats.score,
+        timeRemaining: this.timeRemaining,
+      });
+      this.overlay.showLevelResult(
+        { won, stats: submission, level, stars, justUnlocked },
+        () => this.startMatch(this.settings),
+        () => this.showLevelMap(),
+        () => this.showMenu(),
+      );
+    } else {
+      this.overlay.showGameOver(
+        { won, stats: submission, stats2: submission2 },
+        () => this.startMatch(this.settings),
+        () => this.showMenu(),
+      );
+    }
   }
 
   // ---------------------------------------------------------------- Loop --
   private loop = (now: number) => {
     const dt = Math.min(1 / 30, (now - this.lastFrame) / 1000 || 0);
     this.lastFrame = now;
+
+    if ((this.state === 'playing' || this.state === 'paused') && (this.input.wasJustPressed('Escape') || this.input.wasJustPressed('KeyP'))) {
+      this.togglePause();
+    }
 
     if (this.state === 'playing') this.update(dt);
     else if (this.state === 'menu') this.updateAttract(dt);
@@ -278,6 +387,7 @@ export class Game {
       const evt = laser.step(dt, walls);
       if (evt.brokeWall) {
         this.particles.burst(laser.pos, THEME.colors.wallDestructible, 18, 200, 0.5);
+        this.particles.popText(laser.pos, 'RACCOURCI!', THEME.colors.wallDestructible);
         this.audio.wallBreak();
         if (laser.owner === 'p1' || laser.owner === 'p2') {
           this.stats.get(laser.owner)!.wallsDestroyed += 1;
@@ -340,9 +450,14 @@ export class Game {
       player.aimAngle = Math.atan2(player.lastMoveDir.y, player.lastMoveDir.x);
     }
 
-    // Fire / Charge Shot.
-    const fireKeyDown = player.usesMouseAim ? this.input.mouseDown : this.input.isDown('Enter');
-    const fireKeyReleased = player.usesMouseAim ? this.input.mouseJustReleased : this.input.wasJustReleased('Enter');
+    // Fire / Charge Shot (Mouse click, plus Space in 1-player mode).
+    const allowSpace = player.usesMouseAim && !this.settings.twoPlayer;
+    const fireKeyDown = player.usesMouseAim
+      ? this.input.mouseDown || (allowSpace && this.input.isDown('Space'))
+      : this.input.isDown('Enter');
+    const fireKeyReleased = player.usesMouseAim
+      ? this.input.mouseJustReleased || (allowSpace && this.input.wasJustReleased('Space'))
+      : this.input.wasJustReleased('Enter');
     const chargingAvailable = player.effects.chargeShot > 0;
 
     if (chargingAvailable) {
@@ -518,7 +633,11 @@ export class Game {
             this.audio.hit();
             this.camera.shake(3, 0.12);
             const stats = this.stats.get(laser.owner as 'p1' | 'p2');
-            if (stats) stats.score += this.pointsFor(laser.owner as 'p1' | 'p2', 40);
+            if (stats) {
+              const pts = this.pointsFor(laser.owner as 'p1' | 'p2', 40);
+              stats.score += pts;
+              this.particles.popText(bot.pos, `${pts >= 0 ? '+' : ''}${pts}`, THEME.colors.accentTertiary);
+            }
             if (laser.pierce <= 0) laser.dead = true;
             else laser.pierce -= 1;
             break;
@@ -539,6 +658,7 @@ export class Game {
     player.hitFlashTime = 0.3;
     this.camera.shake(8, 0.25);
     this.particles.burst(player.pos, THEME.colors.danger, 16, 220, 0.5);
+    this.particles.popText(player.pos, '-60 PTS / -2s', THEME.colors.danger);
     this.audio.hit();
   }
 
@@ -635,6 +755,10 @@ export class Game {
       case 'mystery': return '?';
       case 'pact': return '$';
       case 'mimic': return '!';
+      case 'sequence':
+        if (door.sequenceColor === 'cyan') return '06';
+        if (door.sequenceColor === 'rose') return '26';
+        return '46';
       default: return '';
     }
   }
@@ -677,7 +801,7 @@ export class Game {
   }
 
   private applyRandomEffect(player: Player) {
-    const effect = rollDoorEffect();
+    const effect = rollDoorEffect(this.currentLevel?.effectWeightOverrides);
     const stats = this.stats.get(player.id)!;
 
     switch (effect.type) {
@@ -731,8 +855,13 @@ export class Game {
       case 'time_echo':
         this.echoRecording.set(player.id, { timeLeft: GAME.timeEchoRecordSeconds, elapsed: 0, frames: [], originPos: { ...player.pos } });
         this.audio.echoSpawn();
-        this.hud?.flashMessage('TIME-ECHO RECORDING...', THEME.colors.ghost, GAME.timeEchoRecordSeconds * 1000);
-        break;
+        this.hud?.flashMessage(effect.label, THEME.colors.ghost, GAME.timeEchoRecordSeconds * 1000);
+        return;
+    }
+
+    if (player === this.players[0]) {
+      const isBad = effect.type === 'score_minus' || effect.type === 'invert_points' || effect.type === 'invert_controls';
+      this.hud?.flashMessage(effect.label, isBad ? THEME.colors.danger : THEME.colors.accentPrimary, 1100);
     }
   }
 
@@ -772,7 +901,7 @@ export class Game {
       chargeLevel: p1.chargeLevel,
     };
     this.hud.update(state);
-    this.hud.renderMinimap(this.maze, this.players, this.bots, p1.effects.minimapRadar > 0);
+    this.hud.renderMinimap(this.maze, this.players, this.bots, p1.effects.minimapRadar > 0, this.currentPhase);
   }
 
   // ------------------------------------------------------- Attract Mode --
@@ -833,14 +962,10 @@ export class Game {
     }
     ctx.shadowBlur = 0;
 
+    const nowSec = performance.now() / 1000;
     for (const bot of this.attractBots) {
       if (!bot.alive) continue;
-      ctx.fillStyle = bot.color;
-      ctx.shadowColor = bot.color;
-      ctx.shadowBlur = 12;
-      ctx.beginPath();
-      ctx.arc(bot.pos.x, bot.pos.y, bot.radius, 0, Math.PI * 2);
-      ctx.fill();
+      renderGuardianBot(ctx, bot, nowSec);
     }
     ctx.shadowBlur = 0;
 
@@ -919,6 +1044,10 @@ export class Game {
       ctx.closePath();
       ctx.fill();
       ctx.restore();
+      ctx.fillStyle = color;
+      ctx.font = 'bold 9px Consolas';
+      ctx.textAlign = 'center';
+      ctx.fillText('PHASE', crystal.pos.x, crystal.pos.y + crystal.radius + 9);
     }
 
     // Walls (incl. Phase-Shift + Gate styling).
@@ -970,6 +1099,10 @@ export class Game {
       ctx.shadowBlur = 16 * beatGlow;
       ctx.fillRect(-prism.radius * 0.7, -prism.radius * 0.7, prism.radius * 1.4, prism.radius * 1.4);
       ctx.restore();
+      ctx.fillStyle = THEME.colors.textPrimary;
+      ctx.font = 'bold 9px Consolas';
+      ctx.textAlign = 'center';
+      ctx.fillText('PRISME', prism.pos.x, prism.pos.y + prism.radius + 9);
     }
 
     // Sensors.
@@ -982,6 +1115,12 @@ export class Game {
         ctx.shadowColor = color;
         ctx.shadowBlur = 18 * beatGlow;
         ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#060814';
+        ctx.font = 'bold 12px Consolas';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('✓', sensor.pos.x, sensor.pos.y);
       } else {
         ctx.strokeStyle = color;
         ctx.lineWidth = 3;
@@ -1005,7 +1144,7 @@ export class Game {
       ctx.stroke();
       ctx.shadowBlur = 0;
       ctx.fillStyle = color;
-      ctx.font = 'bold 20px Consolas';
+      ctx.font = door.kind === 'sequence' ? 'bold 13px Consolas' : 'bold 20px Consolas';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(this.doorGlyph(door), door.pos.x, door.pos.y);
@@ -1033,16 +1172,10 @@ export class Game {
     }
     ctx.shadowBlur = 0;
 
-    // Bots.
+    // Bots (Museum Guardian Drones).
     for (const bot of this.bots) {
       if (!bot.alive) continue;
-      ctx.fillStyle = bot.hitFlashTime > 0 ? '#ffffff' : bot.color;
-      ctx.shadowColor = bot.color;
-      ctx.shadowBlur = 14;
-      ctx.beginPath();
-      ctx.arc(bot.pos.x, bot.pos.y, bot.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
+      renderGuardianBot(ctx, bot, nowSec);
     }
 
     // Ghosts (Time-Echo clones).
@@ -1066,55 +1199,21 @@ export class Game {
 
     // Players.
     for (const player of this.players) {
-      ctx.save();
-      if (player.effects.shield > 0) {
-        ctx.beginPath();
-        ctx.arc(player.pos.x, player.pos.y, player.radius + 8, 0, Math.PI * 2);
-        ctx.strokeStyle = THEME.colors.accentPrimary;
-        ctx.lineWidth = 2;
-        ctx.shadowColor = THEME.colors.accentPrimary;
-        ctx.shadowBlur = 12;
-        ctx.stroke();
-      }
-
-      if (player.chargeLevel > 0) {
-        ctx.beginPath();
-        ctx.arc(player.pos.x, player.pos.y, player.radius + 6 + player.chargeLevel * 10, 0, Math.PI * 2 * player.chargeLevel);
-        ctx.strokeStyle = THEME.colors.accentTertiary;
-        ctx.lineWidth = 3;
-        ctx.shadowColor = THEME.colors.accentTertiary;
-        ctx.shadowBlur = 16;
-        ctx.stroke();
-      }
-
-      ctx.fillStyle = player.hitFlashTime > 0 ? '#ffffff' : player.color;
-      ctx.shadowColor = player.color;
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.arc(player.pos.x, player.pos.y, player.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-
-      // Aim wedge.
-      ctx.strokeStyle = player.color;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(player.pos.x, player.pos.y);
-      ctx.lineTo(player.pos.x + Math.cos(player.aimAngle) * (player.radius + 14), player.pos.y + Math.sin(player.aimAngle) * (player.radius + 14));
-      ctx.stroke();
-      ctx.restore();
+      renderPlayerCharacter(ctx, player, nowSec);
     }
 
-    // Exit direction indicator (after a Mimic Door relocates it).
-    if (this.exitIndicatorTimeLeft > 0 && this.players[0]) {
+    // Exit direction indicator (after a Mimic Door relocates it, or during final 25s).
+    const showCompass = this.settings.mode !== 'survival' && (this.exitIndicatorTimeLeft > 0 || this.timeRemaining <= 25);
+    if (showCompass && this.players[0]) {
       const p1 = this.players[0];
       const angle = Math.atan2(this.maze.exit.y - p1.pos.y, this.maze.exit.x - p1.pos.x);
       const r = p1.radius + 26;
+      const arrowColor = this.exitIndicatorTimeLeft > 0 ? THEME.colors.mimic : THEME.colors.exit;
       ctx.save();
       ctx.translate(p1.pos.x + Math.cos(angle) * r, p1.pos.y + Math.sin(angle) * r);
       ctx.rotate(angle);
-      ctx.fillStyle = THEME.colors.mimic;
-      ctx.shadowColor = THEME.colors.mimic;
+      ctx.fillStyle = arrowColor;
+      ctx.shadowColor = arrowColor;
       ctx.shadowBlur = 14;
       ctx.beginPath();
       ctx.moveTo(10, 0);

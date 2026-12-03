@@ -61,8 +61,9 @@ export class HUD {
   private flashBox: HTMLElement;
   private flashTimeout: ReturnType<typeof setTimeout> | null = null;
   onMuteToggle: (() => void) | null = null;
+  onPauseClick: (() => void) | null = null;
 
-  constructor(private container: HTMLElement, twoPlayer: boolean, seed: string) {
+  constructor(private container: HTMLElement, twoPlayer: boolean, seed: string, levelLabel?: string) {
     this.root = document.createElement('div');
     this.root.id = 'hud';
 
@@ -70,8 +71,7 @@ export class HUD {
     top.className = 'hud-top';
 
     const left = document.createElement('div');
-    left.style.display = 'flex';
-    left.style.gap = '10px';
+    left.className = 'hud-group';
 
     this.statScore = this.makeStat('SCORE', '0');
     this.statTimer = this.makeStat('TIME', '90');
@@ -80,13 +80,14 @@ export class HUD {
     this.statWalls = this.makeStat('WALLS', '0');
     left.append(this.statScore, this.statTimer, this.statDoors, this.statShots, this.statWalls);
 
+    const right = document.createElement('div');
+    right.className = 'hud-group';
+
     if (twoPlayer) {
       this.statScore2 = this.makeStat('P2 SCORE', '0');
       this.statScore2.style.borderColor = THEME.colors.player2;
+      right.appendChild(this.statScore2);
     }
-
-    top.appendChild(left);
-    if (this.statScore2) top.appendChild(this.statScore2);
 
     this.effectsBox = document.createElement('div');
     this.effectsBox.className = 'hud-effects';
@@ -104,11 +105,18 @@ export class HUD {
 
     const muteBtn = document.createElement('button');
     muteBtn.className = 'mute-btn';
+    muteBtn.title = 'Son ON/OFF';
     muteBtn.textContent = '🔊';
     muteBtn.onclick = () => {
       muteBtn.textContent = muteBtn.textContent === '🔊' ? '🔇' : '🔊';
       this.onMuteToggle?.();
     };
+
+    const pauseBtn = document.createElement('button');
+    pauseBtn.className = 'mute-btn';
+    pauseBtn.title = 'Pause & Guide (ESC)';
+    pauseBtn.textContent = '⏸';
+    pauseBtn.onclick = () => this.onPauseClick?.();
 
     this.minimapCanvas = document.createElement('canvas');
     this.minimapCanvas.className = 'minimap';
@@ -118,27 +126,23 @@ export class HUD {
 
     this.phaseBadge = document.createElement('div');
     this.phaseBadge.className = 'hud-stat';
-    this.phaseBadge.style.position = 'absolute';
-    this.phaseBadge.style.top = '0';
-    this.phaseBadge.style.right = twoPlayer ? '150px' : '0';
     this.phaseBadge.innerHTML = `<div class="label">PHASE</div><div class="value">CYAN</div>`;
 
+    right.append(this.phaseBadge, muteBtn, pauseBtn);
+    top.append(left, right);
+
     this.seedBadge = document.createElement('div');
-    this.seedBadge.className = 'small-note';
-    this.seedBadge.style.position = 'absolute';
-    this.seedBadge.style.bottom = '16px';
-    this.seedBadge.style.left = '50%';
-    this.seedBadge.style.transform = 'translateX(-50%)';
-    this.seedBadge.textContent = `SEED: ${seed}`;
+    this.seedBadge.className = 'hud-bottom';
+    const context = levelLabel ? levelLabel : `SEED ${seed}`;
+    this.seedBadge.textContent = `Objectif: Rejoins EXIT · Casse les murs orange · [ESC] Pause & Guide · ${context}`;
 
     this.flashBox = document.createElement('div');
-    this.flashBox.className = 'hud-warning';
+    this.flashBox.className = 'hud-flash';
     this.flashBox.style.display = 'none';
-    this.flashBox.style.top = '38%';
 
     this.root.append(
       top, this.effectsBox, this.sequenceBox, this.warningBox, this.flashBox,
-      muteBtn, this.minimapCanvas, this.phaseBadge, this.seedBadge,
+      this.minimapCanvas, this.seedBadge,
     );
     container.appendChild(this.root);
   }
@@ -173,12 +177,17 @@ export class HUD {
       rose: THEME.colors.accentSecondary,
       yellow: THEME.colors.accentTertiary,
     };
+    const eraLabels: Record<string, string> = {
+      cyan: '2006',
+      rose: '2026',
+      yellow: '2046',
+    };
     order.forEach((c, i) => {
       const chip = document.createElement('div');
       chip.className = 'hud-effect-chip';
       chip.style.borderColor = colorMap[c];
       chip.style.opacity = i < progress ? '1' : '0.35';
-      chip.textContent = `${i + 1}. ${c.toUpperCase()}`;
+      chip.textContent = `${i + 1}. ${eraLabels[c] ?? c.toUpperCase()}`;
       this.sequenceBox.appendChild(chip);
     });
   }
@@ -218,7 +227,7 @@ export class HUD {
     this.setValue(this.phaseBadge, state.phase.toUpperCase());
   }
 
-  renderMinimap(maze: MazeResult, players: Player[], bots: Bot[], radarActive: boolean) {
+  renderMinimap(maze: MazeResult, players: Player[], bots: Bot[], radarActive: boolean, currentPhase: 'cyan' | 'magenta' = 'cyan') {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -226,13 +235,26 @@ export class HUD {
     const sx = w / maze.width;
     const sy = h / maze.height;
 
-    ctx.fillStyle = 'rgba(0,240,255,0.08)';
+    ctx.fillStyle = 'rgba(0,240,255,0.06)';
     ctx.fillRect(0, 0, w, h);
+
+    // Draw maze walls so players can actually navigate using the minimap.
+    for (const wall of maze.walls) {
+      if (wall.destroyed) continue;
+      if (wall.phaseTag && wall.phaseTag !== currentPhase) continue;
+      ctx.fillStyle =
+        wall.kind === 'destructible'
+          ? 'rgba(255,138,0,0.7)'
+          : wall.kind === 'gate'
+            ? 'rgba(255,255,255,0.85)'
+            : 'rgba(77,91,255,0.55)';
+      ctx.fillRect(wall.x * sx, wall.y * sy, Math.max(1.2, wall.w * sx), Math.max(1.2, wall.h * sy));
+    }
 
     // Exit
     ctx.fillStyle = THEME.colors.exit;
     ctx.beginPath();
-    ctx.arc(maze.exit.x * sx, maze.exit.y * sy, 4, 0, Math.PI * 2);
+    ctx.arc(maze.exit.x * sx, maze.exit.y * sy, 4.5, 0, Math.PI * 2);
     ctx.fill();
 
     if (radarActive) {

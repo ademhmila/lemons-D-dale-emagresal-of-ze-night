@@ -30,9 +30,10 @@ function columnFor(category: LeaderboardCategory): keyof ScoreSubmission {
   }
 }
 
-function localLeaderboard(category: LeaderboardCategory, limit = 10): LeaderboardRow[] {
+function localLeaderboard(category: LeaderboardCategory, limit = 10, level?: number): LeaderboardRow[] {
   const col = columnFor(category);
   return readLocalScores()
+    .filter((s) => level === undefined || s.level === level)
     .slice()
     .sort((a, b) => (b[col] as number) - (a[col] as number))
     .slice(0, limit)
@@ -80,22 +81,24 @@ export async function fetchLeaderboard(
   category: LeaderboardCategory,
   mode?: string,
   limit = 10,
+  level?: number,
 ): Promise<{ rows: LeaderboardRow[]; usedServer: boolean }> {
   const online = await checkBackend();
   if (!online) {
-    return { rows: localLeaderboard(category, limit), usedServer: false };
+    return { rows: localLeaderboard(category, limit, level), usedServer: false };
   }
 
   try {
     const params = new URLSearchParams({ category, limit: String(limit) });
     if (mode) params.set('mode', mode);
+    if (level !== undefined) params.set('level', String(level));
     const res = await fetch(`/api/leaderboards?${params.toString()}`);
     if (!res.ok) throw new Error('bad response');
     const data = await res.json();
     return { rows: data.rows ?? [], usedServer: true };
   } catch {
     backendAvailable = false;
-    return { rows: localLeaderboard(category, limit), usedServer: false };
+    return { rows: localLeaderboard(category, limit, level), usedServer: false };
   }
 }
 

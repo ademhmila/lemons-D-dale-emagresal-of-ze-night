@@ -6,7 +6,11 @@ import { GAME } from '../config';
  */
 export class BeatClock {
   private startTime = performance.now() / 1000;
-  readonly beatDuration = 60 / GAME.beatBpm;
+  readonly beatDuration: number;
+
+  constructor(bpm: number = GAME.beatBpm) {
+    this.beatDuration = 60 / bpm;
+  }
 
   private phaseAt(nowSec: number): number {
     const t = (nowSec - this.startTime) % this.beatDuration;

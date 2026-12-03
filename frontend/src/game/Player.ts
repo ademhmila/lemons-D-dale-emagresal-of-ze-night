@@ -1,4 +1,4 @@
-import { GAME } from '../config';
+import { GAME, type CharacterId } from '../config';
 import type { Vec2 } from '../types';
 import { clamp } from './utils';
 
@@ -37,6 +37,7 @@ export class Player {
   pos: Vec2;
   radius = GAME.playerRadius;
   color: string;
+  character: CharacterId;
   keyScheme: KeyScheme;
   usesMouseAim: boolean;
 
@@ -51,10 +52,18 @@ export class Player {
   /** 0..1 progress while charging a Charge Shot (holding fire). */
   chargeLevel = 0;
 
-  constructor(id: 'p1' | 'p2', pos: Vec2, color: string, keyScheme: KeyScheme, usesMouseAim: boolean) {
+  constructor(
+    id: 'p1' | 'p2',
+    pos: Vec2,
+    color: string,
+    keyScheme: KeyScheme,
+    usesMouseAim: boolean,
+    character: CharacterId = 'explorateur',
+  ) {
     this.id = id;
     this.pos = { ...pos };
     this.color = color;
+    this.character = character;
     this.keyScheme = keyScheme;
     this.usesMouseAim = usesMouseAim;
   }

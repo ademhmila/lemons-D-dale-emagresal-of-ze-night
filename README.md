@@ -130,6 +130,39 @@ After a run, the game-over screen shows the seed and a **COPY SUMMARY**
 button that copies a shareable plain-text recap (score, doors, shots,
 walls, time left, seed) to the clipboard.
 
+## Level Map & progression
+
+Beyond the freeform Quick Play menu, **CARTE DES NIVEAUX** on the main menu
+opens a 10-level campaign ([`frontend/src/game/levels.ts`](frontend/src/game/levels.ts)),
+grouped into 3 sectors with sector tabs:
+
+- **Secteur 01 · Core & Ricochet** (levels 1–4) — entry & shortcuts, mirror
+  ricochets, color sequences, inverted states
+- **Secteur 02 · Dimensions & Echoes** (levels 5–7) — Phase-Shift, Prisms &
+  Sensors, the Time-Echo clone door
+- **Secteur 03 · Bots, Beat & Final Core** (levels 8–10) — bot swarms,
+  beat-synced pulse, and a high-stakes chaos-mode final level
+
+Each level has its own fixed layout size, destructible-wall ratio,
+mystery/pact/mimic door mix, timer, bot count/speed, and beat tempo, tuned to
+spotlight one mechanic at a time — early levels keep Phase-Shift and Prisms
+switched off entirely so newer mechanics are introduced gradually. The last
+level of each sector is a **milestone** node, shown with a distinct
+double-ring border on the map.
+
+Clearing a level unlocks the next one and awards 1–3 stars based on score
+thresholds (`starThresholds` per level). Progress — unlocked levels, stars,
+best score/time per level — is saved to `localStorage`
+([`frontend/src/game/progress.ts`](frontend/src/game/progress.ts)).
+**RÉGLAGES** (Settings) on the main menu has an **Unlock All Levels** toggle
+for free exploration without replaying the campaign in order.
+
+The Leaderboards screen can filter any category down to a single level (or
+"Tous les niveaux / Libre" for freeform-mode runs), and score submissions
+carry the level id end-to-end into the backend (`level` column in
+[`backend/db.js`](backend/db.js)) so level-specific leaderboards work the
+same locally and on the server.
+
 ## Leaderboard categories
 
 Best Score, Doors Entered, Shots Fired, Best Time Left, Walls Destroyed —

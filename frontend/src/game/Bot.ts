@@ -16,7 +16,7 @@ export class Bot {
   alive = true;
   hitFlashTime = 0;
 
-  constructor(pos: Vec2) {
+  constructor(pos: Vec2, private speedMult = 1) {
     this.id = nextId('bot');
     this.pos = { ...pos };
     this.target = { ...pos };
@@ -51,7 +51,7 @@ export class Bot {
     }
 
     const dir = normalize({ x: this.target.x - this.pos.x, y: this.target.y - this.pos.y });
-    const speed = this.state === 'chase' ? GAME.botSpeed * 1.15 : GAME.botSpeed;
+    const speed = (this.state === 'chase' ? GAME.botSpeed * 1.15 : GAME.botSpeed) * this.speedMult;
     this.pos.x += dir.x * speed * dt;
     this.pos.y += dir.y * speed * dt;
 

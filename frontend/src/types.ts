@@ -1,4 +1,4 @@
-import type { PhaseTag } from './config';
+import type { CharacterId, PhaseTag } from './config';
 
 export interface Vec2 {
   x: number;
@@ -39,6 +39,7 @@ export interface ScoreSubmission {
   wallsDestroyed: number;
   seed?: string;
   elapsedSeconds?: number;
+  level?: number;
 }
 
 export interface LeaderboardRow {
@@ -49,6 +50,7 @@ export interface LeaderboardRow {
   shots: number;
   timeRemaining: number;
   wallsDestroyed: number;
+  level?: number | null;
   createdAt: string;
 }
 
@@ -66,4 +68,7 @@ export interface MatchSettings {
   nickname: string;
   nickname2?: string;
   seed: string;
+  character: CharacterId;
+  /** Set when started from the Level Map — pins the match to that level's config. */
+  levelId?: number;
 }

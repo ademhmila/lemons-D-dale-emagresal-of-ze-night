@@ -46,6 +46,7 @@ function validateSanity(entry) {
 
   if (entry.doorsEntered > 250) return 'implausible door count';
   if (entry.wallsDestroyed > entry.shots * 6 + 20) return 'implausible walls-destroyed count';
+  if (entry.level !== null && (entry.level < 1 || entry.level > 12)) return 'implausible level';
 
   return null;
 }
@@ -55,7 +56,7 @@ app.get('/api/health', (req, res) => {
 });
 
 app.post('/api/scores', (req, res) => {
-  const { nickname, mode, score, doorsEntered, shots, timeRemaining, wallsDestroyed, seed, elapsedSeconds } = req.body ?? {};
+  const { nickname, mode, score, doorsEntered, shots, timeRemaining, wallsDestroyed, seed, elapsedSeconds, level } = req.body ?? {};
 
   if (typeof nickname !== 'string' || nickname.trim().length === 0) {
     return res.status(400).json({ error: 'nickname is required' });
@@ -71,6 +72,7 @@ app.post('/api/scores', (req, res) => {
     wallsDestroyed: Number(wallsDestroyed) || 0,
     seed: typeof seed === 'string' ? seed.slice(0, 40) : null,
     elapsedSeconds: elapsedSeconds === undefined || elapsedSeconds === null ? null : Number(elapsedSeconds),
+    level: level === undefined || level === null ? null : Number(level),
   };
 
   const rejectReason = validateSanity(entry);
@@ -88,14 +90,15 @@ app.post('/api/scores', (req, res) => {
 });
 
 app.get('/api/leaderboards', (req, res) => {
-  const { category, mode, limit } = req.query;
+  const { category, mode, limit, level } = req.query;
+  const levelNum = level !== undefined ? Number(level) : null;
 
   try {
     if (category) {
-      const rows = getLeaderboard(String(category), mode ? String(mode) : null, limit);
+      const rows = getLeaderboard(String(category), mode ? String(mode) : null, limit, levelNum);
       return res.json({ category, rows });
     }
-    const all = getAllLeaderboards(mode ? String(mode) : null, limit);
+    const all = getAllLeaderboards(mode ? String(mode) : null, limit, levelNum);
     res.json(all);
   } catch (err) {
     console.error('Failed to read leaderboards', err);

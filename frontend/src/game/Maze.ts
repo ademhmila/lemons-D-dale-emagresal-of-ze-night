@@ -122,11 +122,37 @@ function bfsDistances(grid: Cell[][], start: [number, number]): number[][] {
   return dist;
 }
 
-/** @param seed Match Seed — same seed + same dimensions reproduces the same arena. */
-export function generateMaze(seed: string, cols = GAME.mazeCols, rows = GAME.mazeRows, cellSize = GAME.cellSize): MazeResult {
+export interface MazeOptions {
+  /** Chance an interior carved edge becomes a destructible (shortcut) wall. */
+  destructibleChance: number;
+  doorKindWeights: { mystery: number; pact: number; mimic: number };
+  /** First 3 doors are the Cyan→Rose→Yellow sequence when true. */
+  sequenceDoors: boolean;
+  phaseShift: boolean;
+  prismSensor: boolean;
+  botCount: number;
+}
+
+export const DEFAULT_MAZE_OPTIONS: MazeOptions = {
+  destructibleChance: 0.26,
+  doorKindWeights: { mystery: 0.65, pact: 0.19, mimic: 0.16 },
+  sequenceDoors: true,
+  phaseShift: true,
+  prismSensor: true,
+  botCount: GAME.botCount,
+};
+
+/** @param seed Match Seed — same seed + same dimensions + same options reproduces the same arena. */
+export function generateMaze(
+  seed: string,
+  cols = GAME.mazeCols,
+  rows = GAME.mazeRows,
+  cellSize = GAME.cellSize,
+  options: Partial<MazeOptions> = {},
+): MazeResult {
   setSeed(seed);
   try {
-    return buildMaze(cols, rows, cellSize);
+    return buildMaze(cols, rows, cellSize, { ...DEFAULT_MAZE_OPTIONS, ...options });
   } finally {
     // Live-match randomness (bot wander, door-effect rolls, chaos ticks) stays
     // naturally random across replays of the same seed.
@@ -134,7 +160,15 @@ export function generateMaze(seed: string, cols = GAME.mazeCols, rows = GAME.maz
   }
 }
 
-function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
+function pickDoorKind(weights: MazeOptions['doorKindWeights']): 'mystery' | 'pact' | 'mimic' {
+  const total = weights.mystery + weights.pact + weights.mimic;
+  const roll = randRange(0, total || 1);
+  if (roll < weights.mystery) return 'mystery';
+  if (roll < weights.mystery + weights.pact) return 'pact';
+  return 'mimic';
+}
+
+function buildMaze(cols: number, rows: number, cellSize: number, opts: MazeOptions): MazeResult {
   const grid = carve(cols, rows);
   const width = cols * cellSize;
   const height = rows * cellSize;
@@ -200,11 +234,11 @@ function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
       const center = cellCenters[y][x];
 
       if (cell.walls.E && x < cols - 1) {
-        const kind = chance(0.26) ? 'destructible' : 'indestructible';
+        const kind = chance(opts.destructibleChance) ? 'destructible' : 'indestructible';
         pushWall(center.x + cellSize / 2 - thickness / 2, center.y - cellSize / 2, thickness, cellSize, 'v', kind, true);
       }
       if (cell.walls.S && y < rows - 1) {
-        const kind = chance(0.26) ? 'destructible' : 'indestructible';
+        const kind = chance(opts.destructibleChance) ? 'destructible' : 'indestructible';
         pushWall(center.x - cellSize / 2, center.y + cellSize / 2 - thickness / 2, cellSize, thickness, 'h', kind, true);
       }
     }
@@ -215,9 +249,11 @@ function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
   // cyan and passable while it's magenta (and vice-versa). Baseline
   // connectivity already comes from the carved spanning tree, so this only
   // ever *adds* situational shortcuts — it never blocks the exit.
-  for (const wall of interiorIndestructible) {
-    if (chance(0.16)) {
-      wall.phaseTag = chance(0.5) ? 'cyan' : 'magenta';
+  if (opts.phaseShift) {
+    for (const wall of interiorIndestructible) {
+      if (chance(0.16)) {
+        wall.phaseTag = chance(0.5) ? 'cyan' : 'magenta';
+      }
     }
   }
 
@@ -249,19 +285,14 @@ function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
     return null;
   };
 
-  // --- Doors --- (sequence x3, then a mix of mystery / pact / mimic)
+  // --- Doors --- (sequence x3 when enabled, then a mix of mystery / pact / mimic)
   const doorCount = Math.min(candidates.length, Math.round((cols * rows) / 14) + 6);
   const doors: Door[] = [];
   for (let idx = 0; idx < doorCount; idx++) {
     const c = takeCell();
     if (!c) break;
     const pos = cellCenters[c[1]][c[0]];
-    let kind: DoorKind;
-    if (idx < 3) kind = 'sequence';
-    else {
-      const roll = randRange(0, 1);
-      kind = roll < 0.65 ? 'mystery' : roll < 0.84 ? 'pact' : 'mimic';
-    }
+    const kind: DoorKind = opts.sequenceDoors && idx < 3 ? 'sequence' : pickDoorKind(opts.doorKindWeights);
     doors.push({
       id: nextId('door'),
       pos: { ...pos },
@@ -279,7 +310,7 @@ function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
   // all three matching sensors to pop open the gate wall(s).
   const prisms: Prism[] = [];
   const sensors: Sensor[] = [];
-  const prismCell = takeCell();
+  const prismCell = opts.prismSensor ? takeCell() : null;
   if (prismCell) {
     prisms.push({ id: nextId('prism'), pos: { ...cellCenters[prismCell[1]][prismCell[0]] }, radius: GAME.prismRadius });
     const gateGroup = 'gate_1';
@@ -307,21 +338,24 @@ function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
 
   // --- Phase crystals --- one per phase, flips the active phase on contact.
   const phaseCrystals: PhaseCrystal[] = [];
-  (['cyan', 'magenta'] as const).forEach((phase) => {
-    const c = takeCell();
-    if (c) phaseCrystals.push({ id: nextId('crystal'), pos: { ...cellCenters[c[1]][c[0]] }, radius: 16, phase });
-  });
+  if (opts.phaseShift) {
+    (['cyan', 'magenta'] as const).forEach((phase) => {
+      const c = takeCell();
+      if (c) phaseCrystals.push({ id: nextId('crystal'), pos: { ...cellCenters[c[1]][c[0]] }, radius: 16, phase });
+    });
+  }
 
   // --- Bot spawns ---
+  const botCount = Math.max(0, opts.botCount);
   const botCandidates = candidates.filter((c) => !occupied.has(key(c)) && dist[c[1]][c[0]] > 4);
   const chosenBotCells: [number, number][] = [];
   for (const c of botCandidates) {
-    if (chosenBotCells.length >= GAME.botCount) break;
+    if (chosenBotCells.length >= botCount) break;
     if (occupied.has(key(c))) continue;
     occupied.add(key(c));
     chosenBotCells.push(c);
   }
-  while (chosenBotCells.length < GAME.botCount) {
+  while (chosenBotCells.length < botCount) {
     const c = takeCell();
     if (!c) break;
     chosenBotCells.push(c);
@@ -347,8 +381,12 @@ function buildMaze(cols: number, rows: number, cellSize: number): MazeResult {
   };
 }
 
-export function rollDoorEffect(): { type: DoorEffectType; label: string; duration: number } {
-  const picked = weightedChoice(DOOR_EFFECTS.map((e) => ({ value: e, weight: e.weight })));
+export function rollDoorEffect(
+  weightOverrides?: Partial<Record<DoorEffectType, number>>,
+): { type: DoorEffectType; label: string; duration: number } {
+  const picked = weightedChoice(
+    DOOR_EFFECTS.map((e) => ({ value: e, weight: e.weight * (weightOverrides?.[e.type] ?? 1) })),
+  );
   return { type: picked.type, label: picked.label, duration: picked.duration };
 }
 
