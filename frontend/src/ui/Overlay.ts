@@ -353,7 +353,13 @@ export class Overlay {
     renderSector(1);
   }
 
-  showSettings(unlockAll: boolean, onToggle: (value: boolean) => void, onBack: () => void) {
+  showSettings(
+    unlockAll: boolean,
+    onToggleUnlockAll: (value: boolean) => void,
+    skipIntro: boolean,
+    onToggleSkipIntro: (value: boolean) => void,
+    onBack: () => void,
+  ) {
     const panel = this.newPanel();
 
     const title = document.createElement('h1');
@@ -366,8 +372,16 @@ export class Overlay {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = unlockAll;
-    checkbox.onchange = () => onToggle(checkbox.checked);
+    checkbox.onchange = () => onToggleUnlockAll(checkbox.checked);
     toggleRow.append(checkbox, document.createTextNode('DÉBLOQUER TOUS LES NIVEAUX'));
+
+    const introRow = document.createElement('label');
+    introRow.className = 'toggle-row';
+    const introCheckbox = document.createElement('input');
+    introCheckbox.type = 'checkbox';
+    introCheckbox.checked = skipIntro;
+    introCheckbox.onchange = () => onToggleSkipIntro(introCheckbox.checked);
+    introRow.append(introCheckbox, document.createTextNode('IGNORER L’INTRO AU DÉMARRAGE'));
 
     const note = document.createElement('div');
     note.className = 'small-note';
@@ -378,7 +392,7 @@ export class Overlay {
     backBtn.textContent = 'MENU PRINCIPAL';
     backBtn.onclick = onBack;
 
-    panel.append(title, toggleRow, note, backBtn);
+    panel.append(title, toggleRow, introRow, note, backBtn);
   }
 
   showGameOver(

@@ -87,6 +87,23 @@ The main menu title screen isn't idle — it runs a lightweight **Attract
 Mode** demo (its own mini maze, bots and lasers) behind the menu panel while
 you decide what to play.
 
+## Boot intro & loading bar
+
+On a fresh load, before the main menu, a canvas-native **Intro** sequence
+([`frontend/src/game/Intro.ts`](frontend/src/game/Intro.ts)) runs a neon
+loading bar driven by real startup work — sprite/config readiness, generating
+and validating all 10 campaign levels, warming up the Web Audio synth, and
+checking leaderboard-client reachability — so the percentage reflects actual
+progress rather than a fake animation. A short minimum display window keeps
+it from flickering by on fast loads, and a laser-spark tip with a small ship
+(colored to match your saved character) rides the fill edge up to 100%, then
+a brief "ENTRER DANS L'ARÈNE" hold before handing off to the main menu.
+
+Press `Space`, `Enter`, or click at any point to skip straight to the menu.
+**RÉGLAGES** (Settings) has an **Ignorer l'intro au démarrage** toggle,
+persisted to `localStorage`, for players and testers who want to land on the
+main menu immediately on every future load.
+
 ## Signature mechanics
 
 - **Phase-Shift Dimensions** — some indestructible walls only exist in one

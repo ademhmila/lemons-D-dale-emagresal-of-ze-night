@@ -54,6 +54,11 @@ async function checkBackend(): Promise<boolean> {
   return backendAvailable;
 }
 
+/** Leaderboard-client readiness check, exposed for the boot/intro sequence. */
+export async function checkLeaderboardClient(): Promise<boolean> {
+  return checkBackend();
+}
+
 export async function submitScore(entry: ScoreSubmission): Promise<{ usedServer: boolean }> {
   // Always keep a local copy so the player sees their run even if the
   // server write fails or the server isn't running at all.

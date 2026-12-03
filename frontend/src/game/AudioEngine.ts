@@ -22,6 +22,23 @@ export class AudioEngine {
     this.muted = muted;
   }
 
+  /** Creates/resumes the AudioContext ahead of time so the first real SFX isn't the one paying for it. */
+  async warmUp(): Promise<boolean> {
+    const wasMuted = this.muted;
+    this.muted = false;
+    const ctx = this.ensure();
+    this.muted = wasMuted;
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') {
+      try {
+        await ctx.resume();
+      } catch {
+        // Needs a real user gesture first in some browsers — it'll resume on the next click/key anyway.
+      }
+    }
+    return true;
+  }
+
   private tone(
     freqStart: number,
     freqEnd: number,

@@ -10,6 +10,7 @@ import { InputManager } from './Input';
 import { Laser } from './Laser';
 import { activeWalls, generateMaze, rollDoorEffect, wallRect, type Door, type MazeOptions, type MazeResult } from './Maze';
 import { getLevel, type LevelDef } from './levels';
+import { getSkipIntro, Intro, setSkipIntro } from './Intro';
 import { ParticleSystem } from './Particles';
 import { Player } from './Player';
 import { loadProgress, recordLevelResult, saveProgress, type ProgressState } from './progress';
@@ -17,7 +18,7 @@ import { renderGuardianBot, renderPlayerCharacter } from './renderCharacters';
 import { circleRectPush, dist, generateSeed, normalize, randRange } from './utils';
 import { Overlay } from '../ui/Overlay';
 
-type GameState = 'menu' | 'playing' | 'paused' | 'gameover';
+type GameState = 'intro' | 'menu' | 'playing' | 'paused' | 'gameover';
 
 interface PlayerStats {
   score: number;
@@ -51,6 +52,7 @@ export class Game {
   private beatClock = new BeatClock();
 
   private state: GameState = 'menu';
+  private intro: Intro | null = null;
   private maze!: MazeResult;
   private players: Player[] = [];
   private bots: Bot[] = [];
@@ -90,7 +92,12 @@ export class Game {
     window.addEventListener('resize', () => this.handleResize());
     this.handleResize();
 
-    this.showMenu();
+    if (getSkipIntro()) {
+      this.showMenu();
+    } else {
+      this.state = 'intro';
+      this.intro = new Intro(this.audio, () => this.showMenu());
+    }
     this.loop(performance.now());
   }
 
@@ -123,6 +130,8 @@ export class Game {
         this.progress.unlockAll = unlockAll;
         saveProgress(this.progress);
       },
+      getSkipIntro(),
+      (skip) => setSkipIntro(skip),
       () => this.showMenu(),
     );
   }
@@ -138,6 +147,7 @@ export class Game {
   // ---------------------------------------------------------------- Menu --
   private showMenu() {
     this.state = 'menu';
+    this.intro = null;
     this.hud?.destroy();
     this.hud = null;
     this.audio.stopMusic();
@@ -326,6 +336,13 @@ export class Game {
 
     if ((this.state === 'playing' || this.state === 'paused') && (this.input.wasJustPressed('Escape') || this.input.wasJustPressed('KeyP'))) {
       this.togglePause();
+    }
+
+    if (this.state === 'intro') {
+      if (this.input.wasJustPressed('Space') || this.input.wasJustPressed('Enter') || this.input.mouseJustReleased) {
+        this.intro?.skip();
+      }
+      this.intro?.update(dt);
     }
 
     if (this.state === 'playing') this.update(dt);
@@ -978,6 +995,11 @@ export class Game {
     const w = this.canvas.width, h = this.canvas.height;
     ctx.fillStyle = THEME.colors.background;
     ctx.fillRect(0, 0, w, h);
+
+    if (this.state === 'intro') {
+      this.intro?.render(ctx, w, h);
+      return;
+    }
 
     if (this.state === 'menu') {
       this.renderAttract();
