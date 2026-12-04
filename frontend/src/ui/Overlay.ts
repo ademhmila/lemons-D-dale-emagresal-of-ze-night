@@ -2,10 +2,10 @@ import { CHARACTERS, GAME, PLAYER_BOUNDS, PLAYER_COLORS, THEME, type CharacterId
 import { CHALLENGE_RULES, clampPlayerCount, enforceChallengeSettings, validateChallengeCompliance } from '../challengeRules';
 import { fetchLeaderboard, submitScore } from '../net/api';
 import { generateSeed } from '../game/utils';
-import { LEVELS, SECTORS, type LevelDef } from '../game/levels';
+import { getLevel, LEVELS, SECTORS, type LevelDef, type SectorId } from '../game/levels';
 import { LEVEL_MAP_NODES, MAP_WORLD_HEIGHT, MAP_WORLD_WIDTH, levelMapConnections } from '../game/levelMapLayout';
 import type { GamePrefs, GraphicsQuality } from '../game/preferences';
-import { isLevelUnlocked, type ProgressState } from '../game/progress';
+import { highestEndlessLevelId, isLevelUnlocked, type ProgressState } from '../game/progress';
 import type { PowerDef } from '../game/powers';
 import { ARTIFACTS } from '../game/artifacts';
 import { loadDiscoveredIds } from '../game/artifactProgress';
@@ -774,7 +774,7 @@ export class Overlay {
 
     // --- Sector filter: dims non-matching nodes/lines instead of swapping the view ---
     const tabEls: HTMLElement[] = [];
-    let activeSector: 1 | 2 | 3 | null = null;
+    let activeSector: SectorId | null = null;
     const applySectorFilter = () => {
       for (const { level } of LEVEL_MAP_NODES) {
         const dim = activeSector !== null && level.sector !== activeSector;
@@ -796,10 +796,70 @@ export class Overlay {
       sectorTabs.appendChild(tab);
     }
 
+    // --- Endless Mode bar (Niveau 16+ → ∞) ---
+    const endlessStart = LEVELS.length + 1;
+    const endlessUnlocked = isLevelUnlocked(progress, endlessStart);
+    const maxUnlockedEndless = highestEndlessLevelId(progress);
+    let selectedEndless = maxUnlockedEndless;
+
+    const endlessRow = document.createElement('div');
+    endlessRow.className = 'player-stepper';
+    endlessRow.style.justifyContent = 'center';
+    endlessRow.style.flexWrap = 'wrap';
+    endlessRow.style.gap = '10px';
+    endlessRow.style.marginTop = '8px';
+
+    if (endlessUnlocked) {
+      const prevInf = document.createElement('button');
+      prevInf.className = 'step-btn';
+      prevInf.textContent = '−';
+      const nextInf = document.createElement('button');
+      nextInf.className = 'step-btn';
+      nextInf.textContent = '+';
+      const playInf = document.createElement('button');
+      playInf.className = 'neon-btn';
+      playInf.style.padding = '8px 16px';
+      playInf.style.fontSize = '13px';
+
+      const syncEndlessLabel = () => {
+        const def = getLevel(selectedEndless);
+        const stars = progress.levels[selectedEndless]?.stars ?? 0;
+        const starsTxt = stars > 0 ? ` ${'★'.repeat(stars)}` : '';
+        playInf.textContent = `∞ JOUER NIVEAU ${selectedEndless} · ${def?.name ?? 'INFINI'}${starsTxt}`;
+        prevInf.disabled = selectedEndless <= endlessStart;
+        nextInf.disabled = !progress.unlockAll && selectedEndless >= maxUnlockedEndless;
+      };
+      prevInf.onclick = () => {
+        if (selectedEndless > endlessStart) {
+          selectedEndless--;
+          syncEndlessLabel();
+        }
+      };
+      nextInf.onclick = () => {
+        const cap = progress.unlockAll ? 9999 : maxUnlockedEndless;
+        if (selectedEndless < cap) {
+          selectedEndless++;
+          syncEndlessLabel();
+        }
+      };
+      playInf.onclick = () => {
+        const lvl = getLevel(selectedEndless);
+        if (lvl) onSelect(lvl);
+      };
+      syncEndlessLabel();
+      endlessRow.append(prevInf, playInf, nextInf);
+    } else {
+      const lockBadge = document.createElement('div');
+      lockBadge.className = 'small-note';
+      lockBadge.style.color = THEME.colors.accentTertiary;
+      lockBadge.textContent = `🔒 MODE INFINI (Niv. ${endlessStart}+) — Termine le Niveau ${LEVELS.length} ou active "Débloquer tout" dans Réglages.`;
+      endlessRow.appendChild(lockBadge);
+    }
+
     const unlockedCount = LEVELS.filter((l) => isLevelUnlocked(progress, l.id)).length;
     const note = document.createElement('div');
     note.className = 'small-note';
-    note.textContent = `${unlockedCount}/${LEVELS.length} niveaux débloqués${progress.unlockAll ? ' · Mode DÉBLOQUÉ TOUT actif' : ''} · Glisser pour déplacer · Molette pour zoomer`;
+    note.textContent = `${unlockedCount}/${LEVELS.length} niveaux campagne débloqués${progress.unlockAll ? ' · Mode DÉBLOQUÉ TOUT actif' : ''} · Glisser pour déplacer · Molette pour zoomer`;
 
     const backBtn = document.createElement('button');
     backBtn.className = 'neon-btn secondary';
@@ -807,7 +867,7 @@ export class Overlay {
     backBtn.onclick = onBack;
 
     viewport.appendChild(zoomControls);
-    panel.append(title, sectorTabs, viewport, note, backBtn);
+    panel.append(title, sectorTabs, viewport, endlessRow, note, backBtn);
 
     // Initial view: fit the world's height to the viewport, centered on the furthest unlocked node.
     requestAnimationFrame(() => {

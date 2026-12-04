@@ -13,7 +13,7 @@ import { SpectatorHud } from './SpectatorHud';
 import { InputManager } from './Input';
 import { Laser } from './Laser';
 import { activeWalls, generateMaze, pickMutatedKind, rollDoorEffect, wallRect, type Door, type MazeOptions, type MazeResult } from './Maze';
-import { getLevel, LEVELS, type LevelDef } from './levels';
+import { getLevel, type LevelDef } from './levels';
 import { getSkipIntro, Intro, setSkipIntro } from './Intro';
 import { ParticleSystem } from './Particles';
 import { Player } from './Player';
@@ -168,7 +168,7 @@ export class GameEngine {
       seed: level.seed,
       character,
       timerSeconds: level.timer,
-      modifiers: { noBots: false, noMalus: false, blackout: false },
+      modifiers: { noBots: false, noMalus: false, blackout: level.blackout ?? false },
       strictChallenge: true,
       levelId: level.id,
     });
@@ -506,7 +506,7 @@ export class GameEngine {
         timeRemaining: this.timeRemaining,
         character: this.settings.character,
       });
-      const nextLevel = LEVELS.find((l) => l.id === level.id + 1) ?? null;
+      const nextLevel = getLevel(level.id + 1) ?? null;
       const canNext = won && nextLevel !== null;
       const showResult = () =>
         this.overlay.showLevelResult(
@@ -830,7 +830,11 @@ export class GameEngine {
         this.fireLaser(player, player.chargeLevel);
         player.chargeLevel = 0;
       }
-    } else if (fireKeyDown && player.fireCooldownLeft <= 0) {
+    } else if ((fireKeyDown || fireKeyReleased) && player.fireCooldownLeft <= 0) {
+      // fireKeyReleased also triggers a shot (not just fireKeyDown): a click fast enough that its
+      // mousedown and mouseup both land within one JS tick — before the next frame polls mouseDown —
+      // would otherwise never be observed as "down" and silently drop the shot. The cooldown guard
+      // below still prevents this from double-firing a normal held-and-released click.
       player.fireCooldownLeft = player.fireCooldown;
       this.fireLaser(player, 0);
     }

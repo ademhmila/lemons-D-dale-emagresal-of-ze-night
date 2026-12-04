@@ -1,5 +1,5 @@
 import type { CharacterId } from '../config';
-import { LEVELS, type LevelDef } from './levels';
+import { getLevel, LEVELS, type LevelDef } from './levels';
 import { powersUnlockedByLevel, type PowerDef, type PowerId } from './powers';
 
 const KEY = 'neon-laser-maze:progress';
@@ -85,7 +85,7 @@ export function recordLevelResult(
   let tierUp = false;
 
   if (result.won) {
-    const next = LEVELS.find((l) => l.id === level.id + 1);
+    const next = getLevel(level.id + 1);
     if (next && !state.unlocked[next.id]) {
       state.unlocked[next.id] = true;
       justUnlocked = next.id;
@@ -110,4 +110,14 @@ export function recordLevelResult(
 
   saveProgress(state);
   return { stars, justUnlocked, justUnlockedPowers, tierUp };
+}
+
+/** Returns the highest unlocked endless level ID (>= LEVELS.length + 1). */
+export function highestEndlessLevelId(state: ProgressState): number {
+  let maxId = LEVELS.length + 1;
+  for (const key of Object.keys(state.unlocked)) {
+    const id = Number(key);
+    if (state.unlocked[id] && id > maxId) maxId = id;
+  }
+  return maxId;
 }

@@ -6,7 +6,7 @@ import type { GameEngine } from '../game/GameEngine';
 import type { WallSegment } from '../types';
 
 const WALL_HEIGHT = 24;
-const MAX_SOLID = 500;
+const MAX_SOLID = 700;
 const MAX_PHASE = 40;
 const MAX_GATE = 10;
 

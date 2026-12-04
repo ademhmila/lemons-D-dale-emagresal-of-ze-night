@@ -47,7 +47,7 @@ function validateSanity(entry) {
 
   if (entry.doorsEntered > 250 * entry.playerCount) return 'implausible door count';
   if (entry.wallsDestroyed > entry.shots * 6 + 20) return 'implausible walls-destroyed count';
-  if (entry.level !== null && (entry.level < 1 || entry.level > 12)) return 'implausible level';
+  if (entry.level !== null && (!Number.isInteger(entry.level) || entry.level < 1 || entry.level > 9999)) return 'implausible level';
 
   return null;
 }
