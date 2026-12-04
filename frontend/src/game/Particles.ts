@@ -19,12 +19,25 @@ interface FloatingText {
   maxLife: number;
 }
 
+interface Shockwave {
+  pos: Vec2;
+  maxRadius: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  lineWidth: number;
+}
+
 export class ParticleSystem {
   private particles: Particle[] = [];
   private texts: FloatingText[] = [];
+  private shockwaves: Shockwave[] = [];
+  qualityScale = 1;
+  glowEnabled = true;
 
   burst(pos: Vec2, color: string, count = 14, speed = 160, life = 0.5) {
-    for (let i = 0; i < count; i++) {
+    const scaled = Math.max(2, Math.round(count * this.qualityScale));
+    for (let i = 0; i < scaled; i++) {
       const angle = randRange(0, Math.PI * 2);
       const spd = randRange(speed * 0.3, speed);
       this.particles.push({
@@ -71,8 +84,14 @@ export class ParticleSystem {
     }
   }
 
+  /** Spawns an expanding neon shockwave ring in world-space. */
+  shockwave(pos: Vec2, color: string, maxRadius = 85, life = 0.42, lineWidth = 3) {
+    if (this.qualityScale <= 0.4) return;
+    this.shockwaves.push({ pos: { ...pos }, maxRadius, color, life, maxLife: life, lineWidth });
+  }
+
   /** Spawns a short rising world-space label (e.g. "+250", "MUR CASSÉ!"). */
-  popText(pos: Vec2, text: string, color: string, life = 0.95) {
+  popText(pos: Vec2, text: string, color: string, life = 1.05) {
     this.texts.push({ pos: { x: pos.x, y: pos.y - 10 }, text, color, life, maxLife: life });
   }
 
@@ -86,34 +105,68 @@ export class ParticleSystem {
     }
     this.particles = this.particles.filter((p) => p.life > 0);
 
+    for (const s of this.shockwaves) {
+      s.life -= dt;
+    }
+    this.shockwaves = this.shockwaves.filter((s) => s.life > 0);
+
     for (const t of this.texts) {
       t.life -= dt;
-      t.pos.y -= 26 * dt;
+      t.pos.y -= 28 * dt;
     }
     this.texts = this.texts.filter((t) => t.life > 0);
   }
 
   /** Draws in world-space; call with the canvas already translated/scaled by the camera. */
   render(ctx: CanvasRenderingContext2D) {
+    for (const s of this.shockwaves) {
+      const progress = 1 - Math.max(0, s.life / s.maxLife);
+      const radius = 8 + (s.maxRadius - 8) * (1 - Math.pow(1 - progress, 2));
+      ctx.globalAlpha = Math.max(0, 1 - progress) * 0.85;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = Math.max(1, s.lineWidth * (1 - progress * 0.6));
+      if (this.glowEnabled) {
+        ctx.shadowColor = s.color;
+        ctx.shadowBlur = 14;
+      }
+      ctx.beginPath();
+      ctx.arc(s.pos.x, s.pos.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     for (const p of this.particles) {
       const alpha = Math.max(0, p.life / p.maxLife);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = p.color;
-      ctx.shadowColor = p.color;
-      ctx.shadowBlur = 8;
+      if (this.glowEnabled) {
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 8;
+      }
       ctx.beginPath();
       ctx.arc(p.pos.x, p.pos.y, p.size, 0, Math.PI * 2);
       ctx.fill();
     }
+
     for (const t of this.texts) {
-      ctx.globalAlpha = Math.max(0, t.life / t.maxLife);
-      ctx.fillStyle = t.color;
-      ctx.shadowColor = t.color;
-      ctx.shadowBlur = 8;
+      const elapsed = t.maxLife - t.life;
+      const pop = Math.min(1.15, 0.7 + elapsed * 5);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, (t.life / t.maxLife) * 1.4));
+      ctx.translate(t.pos.x, t.pos.y);
+      ctx.scale(pop, pop);
       ctx.font = 'bold 12px Consolas';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(t.text, t.pos.x, t.pos.y);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(6,8,20,0.9)';
+      ctx.strokeText(t.text, 0, 0);
+      ctx.fillStyle = t.color;
+      if (this.glowEnabled) {
+        ctx.shadowColor = t.color;
+        ctx.shadowBlur = 8;
+      }
+      ctx.fillText(t.text, 0, 0);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
     ctx.shadowBlur = 0;
@@ -121,6 +174,12 @@ export class ParticleSystem {
 
   clear() {
     this.particles = [];
+    this.shockwaves = [];
     this.texts = [];
   }
+
+  // --- Read accessors for the R3F particle renderer (live references, read each frame) ---
+  getParticles(): readonly Particle[] { return this.particles; }
+  getShockwaves(): readonly Shockwave[] { return this.shockwaves; }
+  getTexts(): readonly FloatingText[] { return this.texts; }
 }

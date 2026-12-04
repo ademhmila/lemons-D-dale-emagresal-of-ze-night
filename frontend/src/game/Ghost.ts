@@ -15,7 +15,7 @@ export interface EchoFrame {
  */
 export class Ghost {
   id: string;
-  ownerId: 'p1' | 'p2';
+  ownerId: string;
   pos: Vec2;
   radius = GAME.playerRadius;
   color = THEME.colors.ghost;
@@ -27,7 +27,7 @@ export class Ghost {
 
   private frames: EchoFrame[];
 
-  constructor(origin: Vec2, ownerId: 'p1' | 'p2', frames: EchoFrame[], duration: number) {
+  constructor(origin: Vec2, ownerId: string, frames: EchoFrame[], duration: number) {
     this.id = nextId('ghost');
     this.ownerId = ownerId;
     this.pos = { ...origin };

@@ -1,4 +1,6 @@
+import type { CharacterId } from '../config';
 import { LEVELS, type LevelDef } from './levels';
+import { powersUnlockedByLevel, type PowerDef, type PowerId } from './powers';
 
 const KEY = 'neon-laser-maze:progress';
 
@@ -9,14 +11,22 @@ export interface LevelProgress {
   bestTimeRemaining: number;
 }
 
+export type UpgradeTier = 0 | 1 | 2 | 3;
+
 export interface ProgressState {
   unlocked: Record<number, boolean>;
   levels: Record<number, LevelProgress>;
   unlockAll: boolean;
+  unlockedPowerIds: PowerId[];
+  upgradeTier: Record<CharacterId, UpgradeTier>;
+}
+
+function defaultUpgradeTiers(): Record<CharacterId, UpgradeTier> {
+  return { explorateur: 0, surfeur: 0, dev404: 0, conservateur: 0 };
 }
 
 function defaultState(): ProgressState {
-  return { unlocked: { 1: true }, levels: {}, unlockAll: false };
+  return { unlocked: { 1: true }, levels: {}, unlockAll: false, unlockedPowerIds: [], upgradeTier: defaultUpgradeTiers() };
 }
 
 export function loadProgress(): ProgressState {
@@ -28,6 +38,8 @@ export function loadProgress(): ProgressState {
       unlocked: { 1: true, ...(parsed.unlocked ?? {}) },
       levels: parsed.levels ?? {},
       unlockAll: parsed.unlockAll ?? false,
+      unlockedPowerIds: parsed.unlockedPowerIds ?? [],
+      upgradeTier: { ...defaultUpgradeTiers(), ...(parsed.upgradeTier ?? {}) },
     };
   } catch {
     return defaultState();
@@ -57,8 +69,8 @@ export function starsForScore(level: LevelDef, score: number): number {
 export function recordLevelResult(
   state: ProgressState,
   level: LevelDef,
-  result: { won: boolean; score: number; timeRemaining: number },
-): { stars: number; justUnlocked: number | null } {
+  result: { won: boolean; score: number; timeRemaining: number; character: CharacterId },
+): { stars: number; justUnlocked: number | null; justUnlockedPowers: PowerDef[]; tierUp: boolean } {
   const stars = result.won ? starsForScore(level, result.score) : 0;
   const prev = state.levels[level.id];
   state.levels[level.id] = {
@@ -69,14 +81,33 @@ export function recordLevelResult(
   };
 
   let justUnlocked: number | null = null;
+  let justUnlockedPowers: PowerDef[] = [];
+  let tierUp = false;
+
   if (result.won) {
     const next = LEVELS.find((l) => l.id === level.id + 1);
     if (next && !state.unlocked[next.id]) {
       state.unlocked[next.id] = true;
       justUnlocked = next.id;
     }
+
+    for (const power of powersUnlockedByLevel(level.id)) {
+      if (!state.unlockedPowerIds.includes(power.id)) {
+        state.unlockedPowerIds.push(power.id);
+        justUnlockedPowers.push(power);
+      }
+    }
+
+    // Visible character evolution ties to the 3 milestone levels (4, 7, 10) — exactly tiers 1, 2, 3.
+    if (level.isMilestone) {
+      const currentTier = state.upgradeTier[result.character] ?? 0;
+      if (currentTier < 3) {
+        state.upgradeTier[result.character] = (currentTier + 1) as UpgradeTier;
+        tierUp = true;
+      }
+    }
   }
 
   saveProgress(state);
-  return { stars, justUnlocked };
+  return { stars, justUnlocked, justUnlockedPowers, tierUp };
 }

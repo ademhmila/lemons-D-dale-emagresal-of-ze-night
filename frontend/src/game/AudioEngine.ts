@@ -8,14 +8,19 @@ export class AudioEngine {
 
   private ensure(): AudioContext | null {
     if (this.muted) return null;
-    if (!this.ctx) {
-      this.ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = 0.35;
-      this.master.connect(this.ctx.destination);
+    try {
+      if (!this.ctx) {
+        this.ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.35;
+        this.master.connect(this.ctx.destination);
+      }
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      return this.ctx;
+    } catch {
+      // No Web Audio support, or the browser refused to construct a context — SFX just stay silent.
+      return null;
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume();
-    return this.ctx;
   }
 
   setMuted(muted: boolean) {
@@ -31,7 +36,10 @@ export class AudioEngine {
     if (!ctx) return false;
     if (ctx.state === 'suspended') {
       try {
-        await ctx.resume();
+        // Some browsers never settle this promise at all without a prior user
+        // gesture (no resolve, no reject) — race it so warm-up can't hang the
+        // boot sequence forever; it'll resume for real on the next click/key.
+        await Promise.race([ctx.resume(), new Promise((resolve) => setTimeout(resolve, 1200))]);
       } catch {
         // Needs a real user gesture first in some browsers — it'll resume on the next click/key anyway.
       }
@@ -149,15 +157,36 @@ export class AudioEngine {
     this.tone(880, 880, 0.08, 'square', 0.15);
   }
 
+  clutchTick(secondsLeft: number) {
+    const urgency = Math.max(0, Math.min(1, (10 - secondsLeft) / 10));
+    const freq = 740 + urgency * 520;
+    this.tone(freq, freq * 0.9, 0.07, 'square', 0.14 + urgency * 0.1);
+    if (secondsLeft <= 5) {
+      this.tone(freq * 1.25, freq * 1.1, 0.06, 'triangle', 0.14, 0.12);
+    }
+  }
+
   victory() {
-    this.tone(523, 523, 0.14, 'triangle', 0.3, 0);
-    this.tone(659, 659, 0.14, 'triangle', 0.3, 0.14);
-    this.tone(784, 784, 0.14, 'triangle', 0.3, 0.28);
-    this.tone(1046, 1046, 0.4, 'triangle', 0.35, 0.42);
+    this.tone(523.25, 523.25, 0.13, 'triangle', 0.3, 0);
+    this.tone(659.25, 659.25, 0.13, 'triangle', 0.3, 0.12);
+    this.tone(783.99, 783.99, 0.13, 'triangle', 0.3, 0.24);
+    this.tone(1046.5, 1046.5, 0.22, 'triangle', 0.35, 0.36);
+    this.tone(1318.5, 1318.5, 0.45, 'sine', 0.28, 0.52);
+    this.tone(261.63, 261.63, 0.55, 'sawtooth', 0.1, 0.36);
   }
 
   timeUp() {
     this.tone(400, 100, 0.6, 'sawtooth', 0.3);
+  }
+
+  /** Defeat cue — the deliberate inverse of victory()'s ascending arpeggio: a descending sawtooth sweep ending in a low noise hit. */
+  defeat() {
+    this.tone(1318.5, 1318.5, 0.13, 'sawtooth', 0.3, 0);
+    this.tone(1046.5, 1046.5, 0.13, 'sawtooth', 0.3, 0.12);
+    this.tone(783.99, 783.99, 0.13, 'sawtooth', 0.3, 0.24);
+    this.tone(659.25, 400, 0.35, 'sawtooth', 0.32, 0.36);
+    this.tone(220, 55, 0.5, 'sawtooth', 0.28, 0.5);
+    this.noise(0.4, 0.25, 0.55, 600);
   }
 
   perfectBeat() {
@@ -191,6 +220,10 @@ export class AudioEngine {
 
   sensorLit() {
     this.tone(900, 1300, 0.14, 'sine', 0.22);
+  }
+
+  dash() {
+    this.tone(300, 1100, 0.14, 'sine', 0.26);
   }
 
   // --- Optional synthwave background loop (zero external assets) ---

@@ -45,11 +45,16 @@ let backendAvailable: boolean | null = null;
 
 async function checkBackend(): Promise<boolean> {
   if (backendAvailable !== null) return backendAvailable;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1500);
   try {
-    const res = await fetch('/api/health', { method: 'GET' });
+    const res = await fetch('/api/health', { method: 'GET', signal: controller.signal });
     backendAvailable = res.ok;
   } catch {
+    // Offline backend, slow network, or the timeout above firing — either way, fall back to local.
     backendAvailable = false;
+  } finally {
+    clearTimeout(timeout);
   }
   return backendAvailable;
 }

@@ -3,7 +3,7 @@ import type { Vec2, WallSegment } from '../types';
 import { circleIntersectsRect, nextId } from './utils';
 import { wallRect } from './Maze';
 
-export type LaserOwner = 'p1' | 'p2' | 'bot';
+export type LaserOwner = string; // 'bot' or player id ('p1'..'p10')
 
 export interface LaserOptions {
   /** Walls this laser can punch through before dying (Infinity = unlimited). */

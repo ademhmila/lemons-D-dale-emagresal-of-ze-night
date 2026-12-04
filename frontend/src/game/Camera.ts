@@ -8,6 +8,7 @@ import type { Vec2 } from '../types';
 export class Camera {
   offset: Vec2 = { x: 0, y: 0 };
   scale = 1;
+  shakeEnabled = true;
 
   private shakeTime = 0;
   private shakeIntensity = 0;
@@ -24,6 +25,7 @@ export class Camera {
   }
 
   shake(intensity: number, duration: number) {
+    if (!this.shakeEnabled) return;
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
     this.shakeTime = Math.max(this.shakeTime, duration);
   }

@@ -9,6 +9,8 @@ app.use(cors());
 app.use(express.json());
 
 const VALID_MODES = ['classic', 'chaos', 'survival'];
+const MIN_PLAYERS = 1;
+const MAX_PLAYERS = 10;
 
 /**
  * Basic server-side sanity checks — not a full anti-cheat system, just
@@ -17,8 +19,11 @@ const VALID_MODES = ['classic', 'chaos', 'survival'];
  */
 function validateSanity(entry) {
   const mode = VALID_MODES.includes(entry.mode) ? entry.mode : 'classic';
-  const expectedDuration = mode === 'survival' ? 120 : 90;
-  const maxDuration = expectedDuration + 15; // small buffer for timing jitter
+  if (!Number.isInteger(entry.playerCount) || entry.playerCount < MIN_PLAYERS || entry.playerCount > MAX_PLAYERS) {
+    return `playerCount must be an integer between ${MIN_PLAYERS} and ${MAX_PLAYERS}`;
+  }
+  const maxAllowedTimer = entry.compliant ? (mode === 'survival' ? 120 : 120) : 300;
+  const maxDuration = maxAllowedTimer + 15; // small buffer for timing jitter
 
   if (entry.score < 0) return 'score cannot be negative';
   if (entry.doorsEntered < 0) return 'doorsEntered cannot be negative';
@@ -30,21 +35,15 @@ function validateSanity(entry) {
     if (entry.elapsedSeconds < 0 || entry.elapsedSeconds > maxDuration) {
       return 'implausible run duration';
     }
-    // By construction elapsedSeconds + timeRemaining === the match's fixed
-    // duration; a large mismatch means the stats were not produced by an
-    // honest run of this client.
-    if (Math.abs(entry.elapsedSeconds + entry.timeRemaining - expectedDuration) > 2) {
-      return 'run duration does not match timer';
-    }
     const seconds = Math.max(1, entry.elapsedSeconds);
-    if (entry.shots > seconds * 20) return 'implausible shot rate';
-    if (entry.score > seconds * 400 + 3000) return 'implausible score for run duration';
+    if (entry.shots > seconds * 20 * entry.playerCount) return 'implausible shot rate';
+    if (entry.score > seconds * 400 * entry.playerCount + 3000) return 'implausible score for run duration';
   } else {
-    if (entry.shots > 3000) return 'implausible shot count';
-    if (entry.score > 50000) return 'implausible score';
+    if (entry.shots > 3000 * entry.playerCount) return 'implausible shot count';
+    if (entry.score > 50000 * entry.playerCount) return 'implausible score';
   }
 
-  if (entry.doorsEntered > 250) return 'implausible door count';
+  if (entry.doorsEntered > 250 * entry.playerCount) return 'implausible door count';
   if (entry.wallsDestroyed > entry.shots * 6 + 20) return 'implausible walls-destroyed count';
   if (entry.level !== null && (entry.level < 1 || entry.level > 12)) return 'implausible level';
 
@@ -56,11 +55,13 @@ app.get('/api/health', (req, res) => {
 });
 
 app.post('/api/scores', (req, res) => {
-  const { nickname, mode, score, doorsEntered, shots, timeRemaining, wallsDestroyed, seed, elapsedSeconds, level } = req.body ?? {};
+  const { nickname, mode, score, doorsEntered, shots, timeRemaining, wallsDestroyed, seed, elapsedSeconds, level, playerCount, compliant } = req.body ?? {};
 
   if (typeof nickname !== 'string' || nickname.trim().length === 0) {
     return res.status(400).json({ error: 'nickname is required' });
   }
+
+  const parsedPlayerCount = playerCount === undefined || playerCount === null ? 1 : Number(playerCount);
 
   const entry = {
     nickname: nickname.trim().slice(0, 20),
@@ -73,6 +74,8 @@ app.post('/api/scores', (req, res) => {
     seed: typeof seed === 'string' ? seed.slice(0, 40) : null,
     elapsedSeconds: elapsedSeconds === undefined || elapsedSeconds === null ? null : Number(elapsedSeconds),
     level: level === undefined || level === null ? null : Number(level),
+    playerCount: parsedPlayerCount,
+    compliant: compliant === undefined ? true : Boolean(compliant),
   };
 
   const rejectReason = validateSanity(entry);

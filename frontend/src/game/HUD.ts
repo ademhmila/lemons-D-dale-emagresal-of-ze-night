@@ -29,6 +29,14 @@ const EFFECT_MAX: Record<string, number> = {
   chargeShot: 14,
 };
 
+export interface SquadMemberHud {
+  id: string;
+  nickname: string;
+  color: string;
+  score: number;
+  isHuman: boolean;
+}
+
 export interface HudState {
   score: number;
   doorsEntered: number;
@@ -39,6 +47,7 @@ export interface HudState {
   sequenceProgress: number; // 0..3
   twoPlayer: boolean;
   score2?: number;
+  squad?: SquadMemberHud[];
   phase: 'cyan' | 'magenta';
   chargeLevel: number;
 }
@@ -52,18 +61,27 @@ export class HUD {
   private statShots: HTMLElement;
   private statWalls: HTMLElement;
   private effectsBox: HTMLElement;
+  private squadStrip: HTMLElement | null = null;
+  private squadChips = new Map<string, HTMLElement>();
   private warningBox: HTMLElement;
   private minimapCanvas: HTMLCanvasElement;
   private minimapCtx: CanvasRenderingContext2D;
   private sequenceBox: HTMLElement;
   private phaseBadge: HTMLElement;
+  private complianceBadge: HTMLElement;
   private seedBadge: HTMLElement;
   private flashBox: HTMLElement;
   private flashTimeout: ReturnType<typeof setTimeout> | null = null;
   onMuteToggle: (() => void) | null = null;
   onPauseClick: (() => void) | null = null;
 
-  constructor(private container: HTMLElement, twoPlayer: boolean, seed: string, levelLabel?: string) {
+  constructor(
+    private container: HTMLElement,
+    playerCount: number,
+    seed: string,
+    levelLabel?: string,
+    compliant = true,
+  ) {
     this.root = document.createElement('div');
     this.root.id = 'hud';
 
@@ -83,14 +101,20 @@ export class HUD {
     const right = document.createElement('div');
     right.className = 'hud-group';
 
-    if (twoPlayer) {
-      this.statScore2 = this.makeStat('P2 SCORE', '0');
+    if (playerCount >= 2) {
+      this.statScore2 = this.makeStat('SQUAD', `${playerCount}P`);
       this.statScore2.style.borderColor = THEME.colors.player2;
       right.appendChild(this.statScore2);
     }
 
     this.effectsBox = document.createElement('div');
     this.effectsBox.className = 'hud-effects';
+
+    if (playerCount >= 2) {
+      this.squadStrip = document.createElement('div');
+      this.squadStrip.className = 'hud-squad';
+      this.effectsBox.style.top = '114px';
+    }
 
     this.sequenceBox = document.createElement('div');
     this.sequenceBox.className = 'hud-effects';
@@ -100,7 +124,9 @@ export class HUD {
     this.sequenceBox.style.flexDirection = 'row';
 
     this.warningBox = document.createElement('div');
-    this.warningBox.className = 'hud-warning';
+    this.warningBox.className = 'hud-flash';
+    this.warningBox.style.top = '112px';
+    this.warningBox.style.color = THEME.colors.danger;
     this.warningBox.style.display = 'none';
 
     const muteBtn = document.createElement('button');
@@ -124,11 +150,16 @@ export class HUD {
     this.minimapCanvas.height = 140;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
 
+    this.complianceBadge = document.createElement('div');
+    this.complianceBadge.className = 'hud-stat';
+    this.complianceBadge.style.borderColor = compliant ? THEME.colors.success : THEME.colors.wallDestructible;
+    this.complianceBadge.innerHTML = `<div class="label">RÈGLES</div><div class="value" style="font-size:13px;color:${compliant ? THEME.colors.success : THEME.colors.wallDestructible}">${compliant ? '✓ DÉFI' : '⚠ CUSTOM'}</div>`;
+
     this.phaseBadge = document.createElement('div');
     this.phaseBadge.className = 'hud-stat';
     this.phaseBadge.innerHTML = `<div class="label">PHASE</div><div class="value">CYAN</div>`;
 
-    right.append(this.phaseBadge, muteBtn, pauseBtn);
+    right.append(this.complianceBadge, this.phaseBadge, muteBtn, pauseBtn);
     top.append(left, right);
 
     this.seedBadge = document.createElement('div');
@@ -141,7 +172,9 @@ export class HUD {
     this.flashBox.style.display = 'none';
 
     this.root.append(
-      top, this.effectsBox, this.sequenceBox, this.warningBox, this.flashBox,
+      top,
+      ...(this.squadStrip ? [this.squadStrip] : []),
+      this.effectsBox, this.sequenceBox, this.warningBox, this.flashBox,
       this.minimapCanvas, this.seedBadge,
     );
     container.appendChild(this.root);
@@ -200,8 +233,26 @@ export class HUD {
     this.setValue(this.statDoors, state.doorsEntered.toString());
     this.setValue(this.statShots, state.shots.toString());
     this.setValue(this.statWalls, state.wallsDestroyed.toString());
-    if (this.statScore2 && state.score2 !== undefined) {
+    if (this.statScore2 && state.squad && state.squad.length >= 2) {
+      const total = state.squad.reduce((s, m) => s + m.score, 0);
+      this.setValue(this.statScore2, `${state.squad.length}P · ${Math.round(total)}`);
+    } else if (this.statScore2 && state.score2 !== undefined) {
       this.setValue(this.statScore2, Math.round(state.score2).toString());
+    }
+
+    if (this.squadStrip && state.squad) {
+      for (const m of state.squad) {
+        let chip = this.squadChips.get(m.id);
+        if (!chip) {
+          chip = document.createElement('div');
+          chip.className = 'hud-squad-chip';
+          chip.style.borderColor = m.color;
+          this.squadStrip.appendChild(chip);
+          this.squadChips.set(m.id, chip);
+        }
+        const label = `${m.id.toUpperCase()}${m.isHuman ? '' : '·IA'} ${Math.round(m.score)}`;
+        if (chip.textContent !== label) chip.textContent = label;
+      }
     }
 
     this.effectsBox.innerHTML = '';
@@ -219,8 +270,15 @@ export class HUD {
       this.effectsBox.appendChild(chip);
     }
 
-    this.warningBox.style.display = state.effects.invertedControls > 0 ? 'block' : 'none';
-    this.warningBox.textContent = 'CONTROLS INVERTED!';
+    if (state.effects.invertedControls > 0) {
+      this.warningBox.style.display = 'block';
+      this.warningBox.textContent = '⇄ COMMANDES INVERSÉES !';
+    } else if (state.timeRemaining > 0 && state.timeRemaining <= 10) {
+      this.warningBox.style.display = 'block';
+      this.warningBox.textContent = `⚡ FIN DE CHRONO : ${Math.ceil(state.timeRemaining)}s !`;
+    } else {
+      this.warningBox.style.display = 'none';
+    }
 
     const phaseColor = state.phase === 'cyan' ? THEME.colors.phaseCyan : THEME.colors.phaseMagenta;
     this.phaseBadge.style.borderColor = phaseColor;

@@ -1,8 +1,12 @@
-# NEON LASER MAZE
+# DÉDALE DU MUSÉE 2046
 
-A complete, playable 60 FPS top-down neon laser-maze game. Vite + HTML5 Canvas
-(TypeScript) on the frontend, a tiny Express + SQLite backend for multi-category
-leaderboards.
+A complete, playable 60 FPS top-down neon laser-maze game, rendered in 3D with
+Three.js + React Three Fiber (Vite + TypeScript) on the frontend, with a tiny
+Express + SQLite backend for multi-category leaderboards. The camera stays a
+fixed top-down orthographic view — the whole maze is always visible, just
+like the original 2D renderer it replaced — but walls, doors, bots, lasers,
+particles and characters are now real lit 3D meshes with bloom
+post-processing.
 
 Reach the glowing **EXIT** before the clock runs out. Shoot orange
 **destructible** walls to blast shortcuts; blue **indestructible** walls
@@ -25,9 +29,17 @@ your own run with "PLAY AGAIN (SAME SEED)".
 
 ```
 lemmons/
-  frontend/   Vite + TypeScript + Canvas game (95% of the app)
+  frontend/   Vite + TypeScript + Three.js/React Three Fiber game (95% of the app)
   backend/    Express + SQLite leaderboard API (5% of the app)
 ```
+
+The simulation (`frontend/src/game/GameEngine.ts`) is fully renderer-agnostic —
+it owns no DOM/Canvas/WebGL state. The 3D scene tree
+(`frontend/src/scene/*.tsx`) reads it every frame via `useFrame` and never
+triggers a React re-render per tick; only discrete state changes (menu ↔
+match ↔ game over) cause React to re-render. The DOM menu/HUD layer
+(`frontend/src/ui/Overlay.ts`) is plain imperative DOM, mounted as a sibling
+of the R3F `<Canvas>`.
 
 ## Run it
 
@@ -89,9 +101,11 @@ you decide what to play.
 
 ## Boot intro & loading bar
 
-On a fresh load, before the main menu, a canvas-native **Intro** sequence
-([`frontend/src/game/Intro.ts`](frontend/src/game/Intro.ts)) runs a neon
-loading bar driven by real startup work — sprite/config readiness, generating
+On a fresh load, before the main menu, an **Intro** sequence
+([`frontend/src/game/Intro.ts`](frontend/src/game/Intro.ts) for timing/stage
+logic, rendered as a DOM/CSS overlay by
+[`frontend/src/ui/IntroOverlay.tsx`](frontend/src/ui/IntroOverlay.tsx)) runs a
+neon loading bar driven by real startup work — sprite/config readiness, generating
 and validating all 10 campaign levels, warming up the Web Audio synth, and
 checking leaderboard-client reachability — so the percentage reflects actual
 progress rather than a fake animation. A short minimum display window keeps
@@ -134,6 +148,36 @@ main menu immediately on every future load.
   or the real exit silently relocates and an arrow indicator points you to
   its new position.
 
+## Defeat sequence
+
+Losing — the clock runs out on Classic/Chaos, or a Survival run ends without
+clearing it — plays its own distinct sequence rather than reusing the
+victory screen with different text: a descending sawtooth SFX
+(`AudioEngine.defeat()`), a camera shake, a red shockwave/particle burst, and
+a brief screen-glitch pulse (`frontend/src/scene/DefeatGlitch.tsx`) timed to
+a new `'losing'` engine state that mirrors the existing win-state machine.
+The game-over and level-result cards get a flickering red entrance animation
+in this case instead of the normal gold "VICTOIRE" styling.
+
+## Powers & Upgrades
+
+Clearing certain campaign levels permanently unlocks new player-triggered
+abilities and strengthens your character, persisted to `localStorage`
+alongside campaign progress
+([`frontend/src/game/powers.ts`](frontend/src/game/powers.ts),
+[`frontend/src/game/progress.ts`](frontend/src/game/progress.ts)):
+
+- **Dash** (unlocked clearing level 3) — press `Shift` to instantly propel
+  in your current movement direction, on a short cooldown. Independent of
+  the door-granted temporary effects system.
+- **Upgrade tiers** — clearing one of the 3 sector-milestone levels (4, 7,
+  10) raises your selected character's upgrade tier (0→3). Each tier adds a
+  brighter, larger glowing aura ring around your character model in the 3D
+  scene.
+
+Either kind of unlock shows an **ÉVOLUTION !** reward screen right after a
+level win, before the usual level-result screen.
+
 ## Match Seed & replay
 
 Every arena, door layout, prism/sensor/gate chain and phase-crystal
@@ -150,8 +194,12 @@ walls, time left, seed) to the clipboard.
 ## Level Map & progression
 
 Beyond the freeform Quick Play menu, **CARTE DES NIVEAUX** on the main menu
-opens a 10-level campaign ([`frontend/src/game/levels.ts`](frontend/src/game/levels.ts)),
-grouped into 3 sectors with sector tabs:
+opens a single unified, pannable/zoomable 10-level campaign map
+([`frontend/src/game/levelMapLayout.ts`](frontend/src/game/levelMapLayout.ts)
+for node positions, built from [`frontend/src/game/levels.ts`](frontend/src/game/levels.ts)),
+grouped into 3 sectors with sector tabs that dim non-matching nodes rather
+than switching screens. Drag to pan, scroll/pinch or the `+`/`−` buttons to
+zoom:
 
 - **Secteur 01 · Core & Ricochet** (levels 1–4) — entry & shortcuts, mirror
   ricochets, color sequences, inverted states

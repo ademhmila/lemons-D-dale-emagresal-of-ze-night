@@ -30,16 +30,18 @@ export function freshEffects(): PlayerEffects {
   };
 }
 
-export type KeyScheme = 'wasd-or-arrows' | 'zqsd' | 'arrows';
+export type KeyScheme = 'wasd-or-arrows' | 'zqsd' | 'arrows' | 'ai-squad';
 
 export class Player {
-  id: 'p1' | 'p2';
+  id: string;
+  nickname: string;
   pos: Vec2;
   radius = GAME.playerRadius;
   color: string;
   character: CharacterId;
   keyScheme: KeyScheme;
   usesMouseAim: boolean;
+  isHuman: boolean;
 
   lastMoveDir: Vec2 = { x: 1, y: 0 };
   aimAngle = 0;
@@ -48,24 +50,34 @@ export class Player {
   hitFlashTime = 0;
   effects: PlayerEffects = freshEffects();
   alive = true;
+  aiTarget: Vec2 | null = null;
 
   /** 0..1 progress while charging a Charge Shot (holding fire). */
   chargeLevel = 0;
 
+  // --- Dash power (unlocked via game/powers.ts) — a player-triggered active ability,
+  // kept structurally separate from the door-granted PlayerEffects timers above. ---
+  dashTimeLeft = 0;
+  dashCooldownLeft = 0;
+  dashDir: Vec2 = { x: 1, y: 0 };
+
   constructor(
-    id: 'p1' | 'p2',
+    id: string,
     pos: Vec2,
     color: string,
     keyScheme: KeyScheme,
     usesMouseAim: boolean,
     character: CharacterId = 'explorateur',
+    nickname = id.toUpperCase(),
   ) {
     this.id = id;
+    this.nickname = nickname;
     this.pos = { ...pos };
     this.color = color;
     this.character = character;
     this.keyScheme = keyScheme;
     this.usesMouseAim = usesMouseAim;
+    this.isHuman = keyScheme !== 'ai-squad';
   }
 
   get speed(): number {

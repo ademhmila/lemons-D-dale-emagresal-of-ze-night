@@ -76,11 +76,31 @@ export const CHARACTERS: CharacterDef[] = [
   },
 ];
 
+export const PLAYER_BOUNDS = {
+  min: 1,
+  max: 10,
+} as const;
+
+export const PLAYER_COLORS = [
+  '#00f0ff', // P1 cyan
+  '#ff2bd6', // P2 magenta
+  '#39ff88', // P3 emerald
+  '#ffd166', // P4 gold
+  '#ff8a00', // P5 orange
+  '#a78bfa', // P6 violet
+  '#38bdf8', // P7 sky
+  '#fb7185', // P8 coral
+  '#a3e635', // P9 lime
+  '#f472b6', // P10 rose
+] as const;
+
 export const GAME = {
   cellSize: 56,
   mazeCols: 15,
   mazeRows: 11,
   defaultTimer: 90,
+  minPlayers: PLAYER_BOUNDS.min,
+  maxPlayers: PLAYER_BOUNDS.max,
   playerRadius: 14,
   playerSpeed: 220, // px/s
   laserSpeed: 620,
@@ -112,6 +132,11 @@ export const GAME = {
   pactScoreRange: [120, 320] as [number, number],
   pactTimeRange: [6, 14] as [number, number],
   attractBotCount: 3,
+
+  // --- Dash power (unlocked on clearing level 3, see game/powers.ts) ---
+  dashSpeed: 760,
+  dashDuration: 0.16,
+  dashCooldown: 2.2,
 };
 
 export type DoorEffectType =

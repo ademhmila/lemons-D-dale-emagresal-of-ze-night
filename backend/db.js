@@ -22,6 +22,8 @@ db.exec(`
     seed TEXT,
     elapsed_seconds REAL,
     level INTEGER,
+    player_count INTEGER NOT NULL DEFAULT 1,
+    compliant INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
@@ -31,6 +33,8 @@ const existingCols = new Set(db.prepare('PRAGMA table_info(scores)').all().map((
 if (!existingCols.has('seed')) db.exec('ALTER TABLE scores ADD COLUMN seed TEXT');
 if (!existingCols.has('elapsed_seconds')) db.exec('ALTER TABLE scores ADD COLUMN elapsed_seconds REAL');
 if (!existingCols.has('level')) db.exec('ALTER TABLE scores ADD COLUMN level INTEGER');
+if (!existingCols.has('player_count')) db.exec('ALTER TABLE scores ADD COLUMN player_count INTEGER NOT NULL DEFAULT 1');
+if (!existingCols.has('compliant')) db.exec('ALTER TABLE scores ADD COLUMN compliant INTEGER NOT NULL DEFAULT 1');
 
 const CATEGORY_COLUMNS = {
   score: 'score',
@@ -42,8 +46,8 @@ const CATEGORY_COLUMNS = {
 
 export function insertScore(entry) {
   const stmt = db.prepare(`
-    INSERT INTO scores (nickname, mode, score, doors_entered, shots, time_remaining, walls_destroyed, seed, elapsed_seconds, level)
-    VALUES (@nickname, @mode, @score, @doorsEntered, @shots, @timeRemaining, @wallsDestroyed, @seed, @elapsedSeconds, @level)
+    INSERT INTO scores (nickname, mode, score, doors_entered, shots, time_remaining, walls_destroyed, seed, elapsed_seconds, level, player_count, compliant)
+    VALUES (@nickname, @mode, @score, @doorsEntered, @shots, @timeRemaining, @wallsDestroyed, @seed, @elapsedSeconds, @level, @playerCount, @compliant)
   `);
   const info = stmt.run({
     nickname: entry.nickname,
@@ -56,6 +60,8 @@ export function insertScore(entry) {
     seed: entry.seed ?? null,
     elapsedSeconds: entry.elapsedSeconds ?? null,
     level: entry.level ?? null,
+    playerCount: entry.playerCount ?? 1,
+    compliant: entry.compliant === false ? 0 : 1,
   });
   return info.lastInsertRowid;
 }
@@ -65,7 +71,8 @@ export function getLeaderboard(category = 'score', mode = null, limit = 10, leve
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 10));
   let query = `SELECT nickname, mode, score, doors_entered AS doorsEntered, shots,
                       time_remaining AS timeRemaining, walls_destroyed AS wallsDestroyed,
-                      seed, elapsed_seconds AS elapsedSeconds, level, created_at AS createdAt
+                      seed, elapsed_seconds AS elapsedSeconds, level,
+                      player_count AS playerCount, compliant, created_at AS createdAt
                FROM scores`;
   const conditions = [];
   const params = [];
@@ -80,7 +87,10 @@ export function getLeaderboard(category = 'score', mode = null, limit = 10, leve
   if (conditions.length > 0) query += ` WHERE ${conditions.join(' AND ')}`;
   query += ` ORDER BY ${column} DESC LIMIT ?`;
   params.push(safeLimit);
-  return db.prepare(query).all(...params);
+  return db
+    .prepare(query)
+    .all(...params)
+    .map((row) => ({ ...row, compliant: row.compliant !== 0 }));
 }
 
 export function getAllLeaderboards(mode = null, limit = 10, level = null) {

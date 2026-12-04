@@ -1,4 +1,5 @@
-import { BEAM_COLORS, CHARACTERS, GAME, THEME, type BeamColor, type CharacterId, type PhaseTag } from '../config';
+import { BEAM_COLORS, CHARACTERS, GAME, PLAYER_COLORS, THEME, type BeamColor, type CharacterId, type PhaseTag } from '../config';
+import { clampPlayerCount, enforceChallengeSettings, validateChallengeCompliance } from '../challengeRules';
 import type { GameMode, MatchSettings, ScoreSubmission, Vec2 } from '../types';
 import { AudioEngine } from './AudioEngine';
 import { BeatClock } from './BeatClock';
@@ -9,18 +10,18 @@ import { HUD, type HudState } from './HUD';
 import { InputManager } from './Input';
 import { Laser } from './Laser';
 import { activeWalls, generateMaze, rollDoorEffect, wallRect, type Door, type MazeOptions, type MazeResult } from './Maze';
-import { getLevel, type LevelDef } from './levels';
+import { getLevel, LEVELS, type LevelDef } from './levels';
 import { getSkipIntro, Intro, setSkipIntro } from './Intro';
 import { ParticleSystem } from './Particles';
 import { Player } from './Player';
+import { loadPrefs, savePrefs, type GamePrefs } from './preferences';
 import { loadProgress, recordLevelResult, saveProgress, type ProgressState } from './progress';
-import { renderGuardianBot, renderPlayerCharacter } from './renderCharacters';
 import { circleRectPush, dist, generateSeed, normalize, randRange } from './utils';
 import { Overlay } from '../ui/Overlay';
 
-type GameState = 'intro' | 'menu' | 'playing' | 'paused' | 'gameover';
+export type GameState = 'intro' | 'menu' | 'playing' | 'paused' | 'finishing' | 'losing' | 'gameover';
 
-interface PlayerStats {
+export interface PlayerStats {
   score: number;
   doorsEntered: number;
   shots: number;
@@ -40,57 +41,81 @@ interface EchoRecording {
 
 const SEQUENCE_ORDER = ['cyan', 'rose', 'yellow'] as const;
 
-export class Game {
+/**
+ * Pure game simulation — state machine, physics/collision step, match
+ * lifecycle, scoring. No Canvas/ctx/rendering code lives here; the R3F
+ * scene reads the public fields below each frame and draws them. Call
+ * tick(dt) once per frame from whatever owns the render loop — this class
+ * does not schedule its own requestAnimationFrame.
+ */
+export class GameEngine {
   private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
-  private overlay: Overlay;
+  overlay: Overlay;
   private input: InputManager;
-  private audio = new AudioEngine();
-  private camera = new Camera();
-  private particles = new ParticleSystem();
-  private hud: HUD | null = null;
-  private beatClock = new BeatClock();
+  audio = new AudioEngine();
+  camera = new Camera();
+  particles = new ParticleSystem();
+  hud: HUD | null = null;
+  beatClock = new BeatClock();
 
-  private state: GameState = 'menu';
-  private intro: Intro | null = null;
-  private maze!: MazeResult;
-  private players: Player[] = [];
-  private bots: Bot[] = [];
-  private lasers: Laser[] = [];
-  private ghosts: Ghost[] = [];
+  state: GameState = 'menu';
+  intro: Intro | null = null;
+  maze!: MazeResult;
+  players: Player[] = [];
+  bots: Bot[] = [];
+  lasers: Laser[] = [];
+  ghosts: Ghost[] = [];
   private echoRecording = new Map<string, EchoRecording>();
   private stats = new Map<string, PlayerStats>();
-  private sequenceProgress = new Map<string, number>();
-  private currentPhase: 'cyan' | 'magenta' = 'cyan';
-  private exitIndicatorTimeLeft = 0;
+  sequenceProgress = new Map<string, number>();
+  currentPhase: 'cyan' | 'magenta' = 'cyan';
+  exitIndicatorTimeLeft = 0;
 
-  private settings: MatchSettings = { mode: 'classic', twoPlayer: false, nickname: 'PLAYER1', seed: '', character: 'explorateur' };
-  private currentLevel: LevelDef | null = null;
-  private progress: ProgressState = loadProgress();
-  private effectiveBpm = GAME.beatBpm;
-  private timeRemaining = GAME.defaultTimer;
-  private matchDuration = GAME.defaultTimer;
+  settings: MatchSettings = {
+    mode: 'classic',
+    playerCount: 1,
+    twoPlayer: false,
+    nickname: 'PLAYER1',
+    seed: '',
+    character: 'explorateur',
+    timerSeconds: GAME.defaultTimer,
+    modifiers: { noBots: false, noMalus: false },
+    strictChallenge: true,
+  };
+  matchCompliant = true;
+  currentLevel: LevelDef | null = null;
+  progress: ProgressState = loadProgress();
+  prefs: GamePrefs = loadPrefs();
+  effectiveBpm = GAME.beatBpm;
+  timeRemaining = GAME.defaultTimer;
+  matchDuration = GAME.defaultTimer;
   private chaosTimer = 0;
   private survivalElapsed = 0;
   private nextSurvivalWave = 20;
-  private lastFrame = 0;
-  private rafId = 0;
+  private finishTimer = 0;
+  finishWinnerId: string | null = null;
+  private finishSparkCooldown = 0;
+  private hitstopTime = 0;
+
+  // --- Defeat sequence (symmetric to the 'finishing' win state above) ---
+  private defeatGlitchTimer = 0;
+  private readonly defeatGlitchDuration = 1.35;
 
   // --- Attract Mode (idle title-screen background) ---
-  private attractMaze: MazeResult | null = null;
-  private attractBots: Bot[] = [];
-  private attractLasers: Laser[] = [];
-  private attractParticles = new ParticleSystem();
-  private attractCamera = new Camera();
+  attractMaze: MazeResult | null = null;
+  attractBots: Bot[] = [];
+  attractLasers: Laser[] = [];
+  attractParticles = new ParticleSystem();
+  attractCamera = new Camera();
 
   constructor(canvasRoot: HTMLElement, overlayRoot: HTMLElement) {
     this.canvas = canvasRoot as HTMLCanvasElement;
-    this.ctx = this.canvas.getContext('2d')!;
     this.overlay = new Overlay(overlayRoot);
     this.input = new InputManager(this.canvas);
 
     window.addEventListener('resize', () => this.handleResize());
     this.handleResize();
+    this.applyPrefs();
 
     if (getSkipIntro()) {
       this.showMenu();
@@ -98,19 +123,23 @@ export class Game {
       this.state = 'intro';
       this.intro = new Intro(this.audio, () => this.showMenu());
     }
-    this.loop(performance.now());
   }
 
   private startLevel(level: LevelDef) {
     const nickname = localStorage.getItem('neon-laser-maze:nickname') ?? 'PLAYER1';
     const savedChar = (localStorage.getItem('neon-laser-maze:character') as CharacterId | null) ?? 'explorateur';
     const character = CHARACTERS.some((c) => c.id === savedChar) ? savedChar : 'explorateur';
+    const savedCount = clampPlayerCount(Number(localStorage.getItem('neon-laser-maze:playerCount') ?? 1)).value;
     this.startMatch({
       mode: level.mode,
-      twoPlayer: false,
+      playerCount: savedCount,
+      twoPlayer: savedCount >= 2,
       nickname,
       seed: level.seed,
       character,
+      timerSeconds: level.timer,
+      modifiers: { noBots: false, noMalus: false },
+      strictChallenge: true,
       levelId: level.id,
     });
   }
@@ -123,6 +152,13 @@ export class Game {
     );
   }
 
+  private applyPrefs() {
+    this.camera.shakeEnabled = this.prefs.cameraShake;
+    const scale = this.prefs.graphicsQuality === 'low' ? 0.45 : this.prefs.graphicsQuality === 'medium' ? 0.75 : 1;
+    this.particles.qualityScale = scale;
+    this.particles.glowEnabled = this.prefs.graphicsQuality !== 'low';
+  }
+
   private showSettings() {
     this.overlay.showSettings(
       this.progress.unlockAll,
@@ -132,16 +168,34 @@ export class Game {
       },
       getSkipIntro(),
       (skip) => setSkipIntro(skip),
+      { ...this.prefs },
+      (nextPrefs) => {
+        this.prefs = nextPrefs;
+        savePrefs(this.prefs);
+        this.applyPrefs();
+      },
       () => this.showMenu(),
     );
   }
 
+  /**
+   * CSS-pixel viewport size, used for camera.fit()'s world<->screen mapping
+   * (still needed for mouse-aim world coordinates) and for the 3D camera
+   * rig's frustum. Deliberately NOT written to canvas.width/height here:
+   * the canvas is now R3F's own WebGL surface, and it owns its backing-store
+   * resolution (device-pixel-ratio scaled) — stomping it here would fight
+   * R3F's resize handling. InputManager's mouse coords are already
+   * CSS-pixel-space (getBoundingClientRect-based), so this is consistent.
+   */
+  private viewportWidth = 0;
+  private viewportHeight = 0;
+
   private handleResize() {
     const rect = this.canvas.getBoundingClientRect();
-    this.canvas.width = rect.width;
-    this.canvas.height = rect.height;
-    if (this.maze) this.camera.fit(this.canvas.width, this.canvas.height, this.maze.width, this.maze.height);
-    if (this.attractMaze) this.attractCamera.fit(this.canvas.width, this.canvas.height, this.attractMaze.width, this.attractMaze.height);
+    this.viewportWidth = rect.width;
+    this.viewportHeight = rect.height;
+    if (this.maze) this.camera.fit(this.viewportWidth, this.viewportHeight, this.maze.width, this.maze.height);
+    if (this.attractMaze) this.attractCamera.fit(this.viewportWidth, this.viewportHeight, this.attractMaze.width, this.attractMaze.height);
   }
 
   // ---------------------------------------------------------------- Menu --
@@ -163,19 +217,35 @@ export class Game {
   private startAttractMode() {
     this.attractMaze = generateMaze(generateSeed(), 10, 8, GAME.cellSize);
     this.handleResize();
-    this.attractCamera.fit(this.canvas.width, this.canvas.height, this.attractMaze.width, this.attractMaze.height);
+    this.attractCamera.fit(this.viewportWidth, this.viewportHeight, this.attractMaze.width, this.attractMaze.height);
     this.attractBots = this.attractMaze.botSpawns.slice(0, GAME.attractBotCount).map((pos) => new Bot(pos));
     this.attractLasers = [];
     this.attractParticles.clear();
   }
 
   // --------------------------------------------------------------- Match --
-  private startMatch(settings: MatchSettings) {
-    const level = settings.levelId !== undefined ? getLevel(settings.levelId) ?? null : null;
+  private startMatch(rawSettings: MatchSettings) {
+    const level = rawSettings.levelId !== undefined ? getLevel(rawSettings.levelId) ?? null : null;
     this.currentLevel = level;
 
-    const seed = settings.seed.trim() || generateSeed();
-    this.settings = { ...settings, seed };
+    const clampedCount = clampPlayerCount(rawSettings.playerCount ?? (rawSettings.twoPlayer ? 2 : 1)).value;
+    let effective: MatchSettings = {
+      ...rawSettings,
+      playerCount: clampedCount,
+      twoPlayer: clampedCount >= 2,
+      timerSeconds: rawSettings.timerSeconds ?? (rawSettings.mode === 'survival' ? 120 : GAME.defaultTimer),
+      modifiers: rawSettings.modifiers ?? { noBots: false, noMalus: false },
+    };
+
+    if (effective.strictChallenge) {
+      effective = enforceChallengeSettings(effective);
+    }
+
+    const compliance = validateChallengeCompliance(effective);
+    this.matchCompliant = compliance.compliant;
+
+    const seed = effective.seed.trim() || generateSeed();
+    this.settings = { ...effective, seed };
     const mazeOpts: Partial<MazeOptions> = level
       ? {
           destructibleChance: level.destructibleChance,
@@ -183,9 +253,11 @@ export class Game {
           sequenceDoors: level.sequenceDoors,
           phaseShift: level.phaseShift,
           prismSensor: level.prismSensor,
-          botCount: level.botCount,
+          botCount: effective.modifiers?.noBots ? 0 : level.botCount,
         }
-      : {};
+      : effective.modifiers?.noBots
+        ? { botCount: 0 }
+        : {};
     this.maze = generateMaze(
       seed,
       level?.cols ?? GAME.mazeCols,
@@ -194,30 +266,42 @@ export class Game {
       mazeOpts,
     );
     this.handleResize();
-    this.camera.fit(this.canvas.width, this.canvas.height, this.maze.width, this.maze.height);
+    this.camera.fit(this.viewportWidth, this.viewportHeight, this.maze.width, this.maze.height);
 
-    const charDef = CHARACTERS.find((c) => c.id === settings.character) ?? CHARACTERS[0];
-    const p1 = new Player(
-      'p1',
-      this.maze.spawn,
-      charDef.color,
-      settings.twoPlayer ? 'zqsd' : 'wasd-or-arrows',
-      true,
-      charDef.id,
-    );
-    this.players = [p1];
-    this.stats.set('p1', freshStats());
-    this.sequenceProgress.set('p1', 0);
+    const charDef = CHARACTERS.find((c) => c.id === effective.character) ?? CHARACTERS[0];
+    this.players = [];
+    this.stats.clear();
+    this.sequenceProgress.clear();
 
-    if (settings.twoPlayer) {
-      const p2Char = charDef.id === 'surfeur' ? 'explorateur' : 'surfeur';
-      const p2 = new Player('p2', this.maze.spawn2, THEME.colors.player2, 'arrows', false, p2Char);
-      this.players.push(p2);
-      this.stats.set('p2', freshStats());
-      this.sequenceProgress.set('p2', 0);
+    const playerCount = effective.playerCount;
+    const flatCells = this.maze.cellCenters.flat();
+    for (let i = 0; i < playerCount; i++) {
+      const id = `p${i + 1}`;
+      const slotNick =
+        effective.nicknames?.[i]?.trim() ||
+        (i === 0 ? effective.nickname : i === 1 ? effective.nickname2 : undefined) ||
+        `PLAYER${i + 1}`;
+      const scheme =
+        i === 0
+          ? (playerCount >= 2 ? 'zqsd' : 'wasd-or-arrows')
+          : i === 1
+            ? 'arrows'
+            : 'ai-squad';
+      const spawnBase = i === 0 ? this.maze.spawn : i === 1 ? this.maze.spawn2 : flatCells[i % flatCells.length] ?? this.maze.spawn;
+      const offsetAngle = (i / Math.max(1, playerCount)) * Math.PI * 2;
+      const pos = i < 2 ? { ...spawnBase } : {
+        x: spawnBase.x + Math.cos(offsetAngle) * 8,
+        y: spawnBase.y + Math.sin(offsetAngle) * 8,
+      };
+      const charId = i === 0 ? charDef.id : CHARACTERS[i % CHARACTERS.length].id;
+      const color = i === 0 ? charDef.color : PLAYER_COLORS[i % PLAYER_COLORS.length];
+      const player = new Player(id, pos, color, scheme, i === 0, charId, slotNick);
+      this.players.push(player);
+      this.stats.set(id, freshStats());
+      this.sequenceProgress.set(id, 0);
     }
 
-    this.bots = this.maze.botSpawns.map((pos) => new Bot(pos, level?.botSpeedMult ?? 1));
+    this.bots = effective.modifiers?.noBots ? [] : this.maze.botSpawns.map((pos) => new Bot(pos, level?.botSpeedMult ?? 1));
     this.lasers = [];
     this.ghosts = [];
     this.echoRecording.clear();
@@ -227,7 +311,7 @@ export class Game {
     this.effectiveBpm = GAME.beatBpm * (level?.beatBpmMult ?? 1);
     this.beatClock = new BeatClock(this.effectiveBpm);
 
-    this.matchDuration = level ? level.timer : settings.mode === 'survival' ? 120 : GAME.defaultTimer;
+    this.matchDuration = level ? level.timer : (effective.timerSeconds ?? (effective.mode === 'survival' ? 120 : GAME.defaultTimer));
     this.timeRemaining = this.matchDuration;
     this.chaosTimer = GAME.chaosEffectInterval;
     this.survivalElapsed = 0;
@@ -235,7 +319,7 @@ export class Game {
 
     this.overlay.hide();
     const levelLabel = level ? `NIVEAU ${level.id} · ${level.name.toUpperCase()}` : undefined;
-    this.hud = new HUD(document.getElementById('overlay-root')!, settings.twoPlayer, seed, levelLabel);
+    this.hud = new HUD(document.getElementById('overlay-root')!, playerCount, seed, levelLabel, this.matchCompliant);
     this.hud.onMuteToggle = () => {
       const muted = !this.audio.muted;
       this.audio.setMuted(muted);
@@ -263,8 +347,49 @@ export class Game {
     }
   }
 
-  private endMatch(won: boolean) {
+  private endMatch(won: boolean, winnerId = 'p1') {
+    if (won && this.state === 'playing') {
+      this.state = 'finishing';
+      this.finishTimer = 1.35;
+      this.finishWinnerId = winnerId;
+      this.finishSparkCooldown = 0.15;
+      this.audio.stopMusic();
+      this.audio.victory();
+      const winner = this.players.find((p) => p.id === winnerId) ?? this.players[0];
+      if (winner) {
+        this.camera.shake(9, 0.45);
+        this.particles.shockwave(winner.pos, THEME.colors.exit, 145, 0.85, 4);
+        this.particles.shockwave(winner.pos, THEME.colors.accentTertiary, 105, 0.65, 3);
+        this.particles.burst(winner.pos, THEME.colors.accentTertiary, 28, 280, 1.0);
+        this.particles.burst(winner.pos, THEME.colors.exit, 22, 240, 0.9);
+        this.particles.popText(winner.pos, 'VICTOIRE !', THEME.colors.accentTertiary, 1.35);
+      }
+      return;
+    }
+    if (!won && this.state === 'playing') {
+      this.state = 'losing';
+      this.finishTimer = 1.35;
+      this.finishWinnerId = null;
+      this.finishSparkCooldown = 0.15;
+      this.defeatGlitchTimer = this.defeatGlitchDuration;
+      this.audio.stopMusic();
+      this.audio.defeat();
+      const focal = this.players[0];
+      if (focal) {
+        this.camera.shake(11, 0.5);
+        this.particles.shockwave(focal.pos, THEME.colors.danger, 150, 0.85, 4);
+        this.particles.shockwave(focal.pos, '#550018', 110, 0.65, 3);
+        this.particles.burst(focal.pos, THEME.colors.danger, 26, 260, 1.0);
+        this.particles.popText(focal.pos, 'DÉFAITE', THEME.colors.danger, 1.35);
+      }
+      return;
+    }
+    this.finalizeMatch(won);
+  }
+
+  private finalizeMatch(won: boolean) {
     this.state = 'gameover';
+    this.finishWinnerId = null;
     this.audio.stopMusic();
     const p1Stats = this.stats.get('p1')!;
     const elapsedSeconds = Math.max(0, this.matchDuration - this.timeRemaining);
@@ -283,14 +408,28 @@ export class Game {
       seed: this.settings.seed,
       elapsedSeconds,
       level: this.currentLevel?.id,
+      playerCount: this.players.length,
+      compliant: this.matchCompliant,
     };
 
+    const squadResults = this.players.map((p) => {
+      const s = this.stats.get(p.id)!;
+      if (won && p.id !== 'p1') s.score += bonus;
+      return {
+        id: p.id,
+        nickname: p.nickname,
+        color: p.color,
+        score: s.score,
+        isHuman: p.isHuman,
+      };
+    });
+
     let submission2: ScoreSubmission | undefined;
-    if (this.settings.twoPlayer) {
-      const p2Stats = this.stats.get('p2')!;
-      if (won) p2Stats.score += bonus;
+    if (this.players.length >= 2) {
+      const p2 = this.players[1];
+      const p2Stats = this.stats.get(p2.id)!;
       submission2 = {
-        nickname: this.settings.nickname2 ?? 'PLAYER2',
+        nickname: p2.nickname,
         mode: this.settings.mode,
         score: p2Stats.score,
         doorsEntered: p2Stats.doorsEntered,
@@ -300,39 +439,61 @@ export class Game {
         seed: this.settings.seed,
         elapsedSeconds,
         level: this.currentLevel?.id,
+        playerCount: this.players.length,
+        compliant: this.matchCompliant,
       };
     }
 
-    this.audio[won ? 'victory' : 'timeUp']();
     this.hud?.destroy();
     this.hud = null;
 
+    const openLeaderboards = () => this.overlay.showLeaderboard(() => this.showMenu());
+
     if (this.currentLevel) {
       const level = this.currentLevel;
-      const { stars, justUnlocked } = recordLevelResult(this.progress, level, {
+      const { stars, justUnlocked, justUnlockedPowers, tierUp } = recordLevelResult(this.progress, level, {
         won,
         score: p1Stats.score,
         timeRemaining: this.timeRemaining,
+        character: this.settings.character,
       });
-      this.overlay.showLevelResult(
-        { won, stats: submission, level, stars, justUnlocked },
-        () => this.startMatch(this.settings),
-        () => this.showLevelMap(),
-        () => this.showMenu(),
-      );
+      const nextLevel = LEVELS.find((l) => l.id === level.id + 1) ?? null;
+      const canNext = won && nextLevel !== null;
+      const showResult = () =>
+        this.overlay.showLevelResult(
+          { won, stats: submission, level, stars, justUnlocked, nextLevel },
+          canNext ? () => this.startLevel(nextLevel) : null,
+          () => this.startMatch(this.settings),
+          () => this.showLevelMap(),
+          openLeaderboards,
+          () => this.showMenu(),
+        );
+      if (won && (justUnlockedPowers.length > 0 || tierUp)) {
+        this.overlay.showLevelReward(
+          { powers: justUnlockedPowers, tierUp, character: this.settings.character, tier: this.progress.upgradeTier[this.settings.character] },
+          showResult,
+        );
+      } else {
+        showResult();
+      }
     } else {
       this.overlay.showGameOver(
-        { won, stats: submission, stats2: submission2 },
+        { won, stats: submission, stats2: submission2, squad: squadResults, compliant: this.matchCompliant },
         () => this.startMatch(this.settings),
+        openLeaderboards,
         () => this.showMenu(),
       );
     }
   }
 
-  // ---------------------------------------------------------------- Loop --
-  private loop = (now: number) => {
-    const dt = Math.min(1 / 30, (now - this.lastFrame) / 1000 || 0);
-    this.lastFrame = now;
+  // ---------------------------------------------------------------- Tick --
+  /**
+   * Advance the simulation by one frame. The caller (an R3F useFrame driver)
+   * owns the render loop and passes in dt; this method does not schedule
+   * requestAnimationFrame itself.
+   */
+  tick(rawDt: number) {
+    const dt = Math.min(1 / 30, rawDt || 0);
 
     if ((this.state === 'playing' || this.state === 'paused') && (this.input.wasJustPressed('Escape') || this.input.wasJustPressed('KeyP'))) {
       this.togglePause();
@@ -346,11 +507,70 @@ export class Game {
     }
 
     if (this.state === 'playing') this.update(dt);
+    else if (this.state === 'finishing') this.updateFinishing(dt);
+    else if (this.state === 'losing') this.updateLosing(dt);
     else if (this.state === 'menu') this.updateAttract(dt);
-    this.render();
+
     this.input.endFrame();
-    this.rafId = requestAnimationFrame(this.loop);
-  };
+  }
+
+  private updateFinishing(dt: number) {
+    this.camera.update(dt);
+    const slowDt = dt * 0.28;
+    this.particles.update(dt * 0.85);
+    const walls = activeWalls(this.maze.walls, this.currentPhase);
+    for (const laser of this.lasers) laser.step(slowDt, walls);
+    this.lasers = this.lasers.filter((l) => !l.dead);
+
+    this.finishSparkCooldown -= dt;
+    if (this.finishSparkCooldown <= 0) {
+      this.finishSparkCooldown = 0.24;
+      const winner = this.players.find((p) => p.id === this.finishWinnerId) ?? this.players[0];
+      if (winner) {
+        const colors = [THEME.colors.accentPrimary, THEME.colors.accentSecondary, THEME.colors.accentTertiary, THEME.colors.success];
+        const col = colors[Math.floor(Math.random() * colors.length)];
+        this.particles.burst(winner.pos, col, 14, 210, 0.75);
+        this.particles.shockwave(winner.pos, col, 95, 0.55, 2.5);
+      }
+    }
+
+    this.finishTimer -= dt;
+    if (this.finishTimer <= 0) {
+      this.finalizeMatch(true);
+    }
+  }
+
+  private updateLosing(dt: number) {
+    this.camera.update(dt);
+    const slowDt = dt * 0.28;
+    this.particles.update(dt * 0.85);
+    const walls = activeWalls(this.maze.walls, this.currentPhase);
+    for (const laser of this.lasers) laser.step(slowDt, walls);
+    this.lasers = this.lasers.filter((l) => !l.dead);
+
+    this.finishSparkCooldown -= dt;
+    if (this.finishSparkCooldown <= 0) {
+      this.finishSparkCooldown = 0.22;
+      const focal = this.players[0];
+      if (focal) {
+        const colors = [THEME.colors.danger, '#8a0030', '#450018'];
+        const col = colors[Math.floor(Math.random() * colors.length)];
+        this.particles.burst(focal.pos, col, 10, 180, 0.6);
+      }
+    }
+
+    this.defeatGlitchTimer = Math.max(0, this.defeatGlitchTimer - dt);
+    this.finishTimer -= dt;
+    if (this.finishTimer <= 0) {
+      this.finalizeMatch(false);
+    }
+  }
+
+  /** 0..1 intensity for the Glitch post-processing pulse — only nonzero during the 'losing' defeat sequence. */
+  getDefeatGlitchT(): number {
+    if (this.state !== 'losing') return 0;
+    return this.defeatGlitchTimer / this.defeatGlitchDuration;
+  }
 
   private screenToWorld(p: Vec2): Vec2 {
     return {
@@ -362,17 +582,22 @@ export class Game {
   // -------------------------------------------------------------- Update --
   private update(dt: number) {
     this.camera.update(dt);
+    if (this.hitstopTime > 0) {
+      this.hitstopTime = Math.max(0, this.hitstopTime - dt);
+      this.particles.update(dt * 0.25);
+      return;
+    }
 
     this.timeRemaining -= dt;
     if (this.exitIndicatorTimeLeft > 0) this.exitIndicatorTimeLeft -= dt;
     if (this.timeRemaining <= 0) {
       this.timeRemaining = 0;
       // Surviving to the end of the clock is the win condition in Survival mode.
-      this.endMatch(this.settings.mode === 'survival');
+      this.endMatch(this.settings.mode === 'survival', this.players[0]?.id ?? 'p1');
       return;
     }
     if (this.timeRemaining <= 10 && Math.floor(this.timeRemaining) !== Math.floor(this.timeRemaining + dt)) {
-      this.audio.countdownTick();
+      this.audio.clutchTick(Math.ceil(this.timeRemaining));
     }
 
     if (this.settings.mode === 'chaos') {
@@ -383,7 +608,7 @@ export class Game {
       }
     }
 
-    if (this.settings.mode === 'survival') {
+    if (this.settings.mode === 'survival' && !this.settings.modifiers?.noBots) {
       this.survivalElapsed += dt;
       if (this.survivalElapsed >= this.nextSurvivalWave && this.bots.filter((b) => b.alive).length < GAME.botCount + 5) {
         this.nextSurvivalWave += 20;
@@ -404,9 +629,14 @@ export class Game {
       const evt = laser.step(dt, walls);
       if (evt.brokeWall) {
         this.particles.burst(laser.pos, THEME.colors.wallDestructible, 18, 200, 0.5);
+        this.particles.shockwave(laser.pos, THEME.colors.wallDestructible, 75, 0.36, 2.8);
         this.particles.popText(laser.pos, 'RACCOURCI!', THEME.colors.wallDestructible);
+        if (laser.big || laser.perfect) {
+          this.hitstopTime = 0.038;
+          this.camera.shake(4, 0.14);
+        }
         this.audio.wallBreak();
-        if (laser.owner === 'p1' || laser.owner === 'p2') {
+        if (laser.owner !== 'bot' && this.stats.has(laser.owner)) {
           this.stats.get(laser.owner)!.wallsDestroyed += 1;
         }
       }
@@ -440,6 +670,14 @@ export class Game {
   private updatePlayer(player: Player, dt: number, walls = this.maze.walls) {
     player.tickTimers(dt);
 
+    if (player.keyScheme === 'ai-squad') {
+      this.updateSquadAlly(player, dt, walls);
+      return;
+    }
+
+    if (player.dashCooldownLeft > 0) player.dashCooldownLeft -= dt;
+    if (player.dashTimeLeft > 0) player.dashTimeLeft -= dt;
+
     let move: Vec2 = { x: 0, y: 0 };
     if (player.id === 'p1') {
       move = this.input.getMovement(player.keyScheme);
@@ -447,7 +685,30 @@ export class Game {
       move = this.input.getMovement('arrows');
     }
 
-    player.pos = player.applyMovement(move, dt);
+    const dashUnlocked = player.id === 'p1' && this.progress.unlockedPowerIds.includes('dash');
+    if (
+      dashUnlocked &&
+      (this.input.wasJustPressed('ShiftLeft') || this.input.wasJustPressed('ShiftRight')) &&
+      player.dashCooldownLeft <= 0 &&
+      player.dashTimeLeft <= 0
+    ) {
+      const dir = move.x !== 0 || move.y !== 0 ? move : player.lastMoveDir;
+      player.dashDir = normalize(dir);
+      player.dashTimeLeft = GAME.dashDuration;
+      player.dashCooldownLeft = GAME.dashCooldown;
+      this.audio.dash();
+      this.particles.burst(player.pos, player.color, 10, 220, 0.3);
+    }
+
+    if (player.dashTimeLeft > 0) {
+      player.pos = {
+        x: player.pos.x + player.dashDir.x * GAME.dashSpeed * dt,
+        y: player.pos.y + player.dashDir.y * GAME.dashSpeed * dt,
+      };
+      player.lastMoveDir = player.dashDir;
+    } else {
+      player.pos = player.applyMovement(move, dt);
+    }
 
     // Resolve against walls (circle vs AABB) — phase-passable walls excluded.
     for (const wall of walls) {
@@ -493,6 +754,53 @@ export class Game {
     const recording = this.echoRecording.get(player.id);
     if (recording) {
       recording.frames.push({ t: recording.elapsed, move, aim: player.aimAngle, fire: fireKeyDown });
+    }
+  }
+
+  /** Lightweight 60fps AI controller for squad slots P3..P10. */
+  private updateSquadAlly(player: Player, dt: number, walls: ReturnType<typeof activeWalls>) {
+    if (!player.aiTarget || dist(player.pos, player.aiTarget) < 10) {
+      const col = Math.max(0, Math.min(this.maze.cols - 1, Math.floor(player.pos.x / this.maze.cellSize)));
+      const row = Math.max(0, Math.min(this.maze.rows - 1, Math.floor(player.pos.y / this.maze.cellSize)));
+      const opts = this.maze.neighbors[row]?.[col];
+      if (opts && opts.length > 0) {
+        player.aiTarget = opts[Math.floor(Math.random() * opts.length)];
+      }
+    }
+
+    const move = player.aiTarget
+      ? normalize({ x: player.aiTarget.x - player.pos.x, y: player.aiTarget.y - player.pos.y })
+      : { x: 0, y: 0 };
+
+    player.pos = player.applyMovement(move, dt * 0.85);
+    for (const wall of walls) {
+      const push = circleRectPush(player.pos.x, player.pos.y, player.radius, wallRect(wall));
+      if (push) {
+        player.pos.x += push.x;
+        player.pos.y += push.y;
+      }
+    }
+    player.clampToWorld(this.maze.width, this.maze.height);
+
+    let nearestBot: Bot | null = null;
+    let nearestBotDist = 260;
+    for (const bot of this.bots) {
+      if (!bot.alive) continue;
+      const d = dist(player.pos, bot.pos);
+      if (d < nearestBotDist) {
+        nearestBotDist = d;
+        nearestBot = bot;
+      }
+    }
+
+    if (nearestBot) {
+      player.aimAngle = Math.atan2(nearestBot.pos.y - player.pos.y, nearestBot.pos.x - player.pos.x);
+      if (player.fireCooldownLeft <= 0) {
+        player.fireCooldownLeft = Math.max(0.55, player.fireCooldown * 3.5);
+        this.fireLaser(player, 0);
+      }
+    } else {
+      player.aimAngle = Math.atan2(player.lastMoveDir.y, player.lastMoveDir.x);
     }
   }
 
@@ -607,7 +915,10 @@ export class Game {
       for (const wall of this.maze.walls) {
         if (wall.gateGroup === group && !wall.destroyed) {
           wall.destroyed = true;
-          this.particles.burst({ x: wall.x + wall.w / 2, y: wall.y + wall.h / 2 }, THEME.colors.gate, 26, 240, 0.6);
+          const mid = { x: wall.x + wall.w / 2, y: wall.y + wall.h / 2 };
+          this.particles.burst(mid, THEME.colors.gate, 26, 240, 0.6);
+          this.particles.shockwave(mid, THEME.colors.gate, 115, 0.5, 3);
+          this.camera.shake(5, 0.2);
           this.audio.gateOpen();
           this.hud?.flashMessage('GATE OPEN!', THEME.colors.gate, 1400);
         }
@@ -647,11 +958,17 @@ export class Game {
           if (dist(laser.pos, bot.pos) < laser.radius + bot.radius) {
             bot.hitFlashTime = 0.15;
             this.particles.burst(bot.pos, THEME.colors.bot, 12, 180, 0.4);
+            if (laser.big || laser.perfect) {
+              this.hitstopTime = 0.042;
+              this.particles.shockwave(bot.pos, laser.color, 72, 0.35, 2.5);
+              this.camera.shake(5, 0.16);
+            } else {
+              this.camera.shake(3, 0.12);
+            }
             this.audio.hit();
-            this.camera.shake(3, 0.12);
-            const stats = this.stats.get(laser.owner as 'p1' | 'p2');
+            const stats = this.stats.get(laser.owner);
             if (stats) {
-              const pts = this.pointsFor(laser.owner as 'p1' | 'p2', 40);
+              const pts = this.pointsFor(laser.owner, 40);
               stats.score += pts;
               this.particles.popText(bot.pos, `${pts >= 0 ? '+' : ''}${pts}`, THEME.colors.accentTertiary);
             }
@@ -679,7 +996,7 @@ export class Game {
     this.audio.hit();
   }
 
-  private pointsFor(playerId: 'p1' | 'p2', base: number): number {
+  private pointsFor(playerId: string, base: number): number {
     const player = this.players.find((p) => p.id === playerId);
     const invert = player && player.effects.invertedPoints > 0 ? -1 : 1;
     const mult = player && player.effects.scoreMultiplier > 0 ? 2 : 1;
@@ -739,7 +1056,7 @@ export class Game {
   }
 
   private handleMimicDoor(player: Player) {
-    if (Math.random() < 0.5) {
+    if (!this.settings.modifiers?.noMalus && Math.random() < 0.5) {
       const rows = this.maze.cellCenters.length;
       const cols = this.maze.cellCenters[0].length;
       const spot = this.maze.cellCenters[Math.floor(Math.random() * rows)][Math.floor(Math.random() * cols)];
@@ -758,7 +1075,7 @@ export class Game {
     void player;
   }
 
-  private doorColor(door: Door): string {
+  doorColor(door: Door): string {
     if (door.kind === 'pact') return THEME.colors.pact;
     if (door.kind === 'mimic') return THEME.colors.mimic;
     if (!door.sequenceColor) return THEME.colors.textDim;
@@ -767,7 +1084,7 @@ export class Game {
     return THEME.colors.accentTertiary;
   }
 
-  private doorGlyph(door: Door): string {
+  doorGlyph(door: Door): string {
     switch (door.kind) {
       case 'mystery': return '?';
       case 'pact': return '$';
@@ -806,7 +1123,9 @@ export class Game {
   private triggerSequenceCombo(player: Player) {
     this.audio.sequenceFanfare();
     this.particles.ring(player.pos, THEME.colors.accentTertiary, 28, 260);
-    this.camera.shake(4, 0.2);
+    this.particles.shockwave(player.pos, THEME.colors.accentTertiary, 120, 0.55, 3.5);
+    this.particles.popText(player.pos, 'SEQUENCE COMPLETE!', THEME.colors.accentTertiary, 1.25);
+    this.camera.shake(5, 0.22);
     if (Math.random() < 0.5) {
       player.effects.megaBeam = 12;
       player.effects.tripleLaser = 12;
@@ -818,7 +1137,13 @@ export class Game {
   }
 
   private applyRandomEffect(player: Player) {
-    const effect = rollDoorEffect(this.currentLevel?.effectWeightOverrides);
+    let effect = rollDoorEffect(this.currentLevel?.effectWeightOverrides);
+    if (
+      this.settings.modifiers?.noMalus &&
+      (effect.type === 'score_minus' || effect.type === 'invert_points' || effect.type === 'invert_controls')
+    ) {
+      effect = { type: 'score_plus', label: 'ARTEFACT +250 PTS', duration: 0 };
+    }
     const stats = this.stats.get(player.id)!;
 
     switch (effect.type) {
@@ -887,16 +1212,21 @@ export class Game {
     const cols = this.maze.cellCenters[0].length;
     const target = this.maze.cellCenters[Math.floor(Math.random() * rows)][Math.floor(Math.random() * cols)];
     this.particles.ring(player.pos, THEME.colors.accentSecondary, 20, 240);
+    this.particles.shockwave(player.pos, THEME.colors.accentSecondary, 85, 0.4, 2.5);
     player.pos = { ...target };
     this.particles.ring(player.pos, THEME.colors.accentSecondary, 20, 240);
+    this.particles.shockwave(player.pos, THEME.colors.accentSecondary, 85, 0.4, 2.5);
     this.audio.teleport();
   }
 
   private checkWinCondition() {
     if (this.settings.mode === 'survival') return; // survival ends on timer only
-    const p1 = this.players[0];
-    if (dist(p1.pos, this.maze.exit) < GAME.cellSize * 0.35) {
-      this.endMatch(true);
+    for (const p of this.players) {
+      if (!p.isHuman) continue;
+      if (dist(p.pos, this.maze.exit) < GAME.cellSize * 0.35) {
+        this.endMatch(true, p.id);
+        return;
+      }
     }
   }
 
@@ -904,6 +1234,13 @@ export class Game {
     if (!this.hud) return;
     const p1 = this.players[0];
     const p1Stats = this.stats.get('p1')!;
+    const squad = this.players.map((p) => ({
+      id: p.id,
+      nickname: p.nickname,
+      color: p.color,
+      score: this.stats.get(p.id)?.score ?? 0,
+      isHuman: p.isHuman,
+    }));
     const state: HudState = {
       score: p1Stats.score,
       doorsEntered: p1Stats.doorsEntered,
@@ -912,8 +1249,9 @@ export class Game {
       timeRemaining: this.timeRemaining,
       effects: p1.effects,
       sequenceProgress: this.sequenceProgress.get('p1') ?? 0,
-      twoPlayer: this.settings.twoPlayer,
-      score2: this.settings.twoPlayer ? this.stats.get('p2')!.score : undefined,
+      twoPlayer: this.players.length >= 2,
+      score2: this.players.length >= 2 ? this.stats.get(this.players[1].id)?.score : undefined,
+      squad,
       phase: this.currentPhase,
       chargeLevel: p1.chargeLevel,
     };
@@ -945,312 +1283,7 @@ export class Game {
     this.attractParticles.update(dt);
   }
 
-  private renderAttract() {
-    if (!this.attractMaze) return;
-    const maze = this.attractMaze;
-    const ctx = this.ctx;
-
-    ctx.save();
-    ctx.globalAlpha = 0.5;
-    ctx.translate(this.attractCamera.offset.x, this.attractCamera.offset.y);
-    ctx.scale(this.attractCamera.scale, this.attractCamera.scale);
-
-    for (const wall of maze.walls) {
-      if (wall.destroyed) continue;
-      const color = wall.kind === 'destructible' ? THEME.colors.wallDestructible : THEME.colors.wallIndestructible;
-      ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 8;
-      ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
-    }
-    ctx.shadowBlur = 0;
-
-    this.attractParticles.render(ctx);
-
-    for (const laser of this.attractLasers) {
-      ctx.strokeStyle = laser.color;
-      ctx.shadowColor = laser.color;
-      ctx.shadowBlur = 8;
-      ctx.lineWidth = laser.radius;
-      ctx.beginPath();
-      ctx.moveTo(laser.pos.x - laser.vel.x * 0.01, laser.pos.y - laser.vel.y * 0.01);
-      ctx.lineTo(laser.pos.x, laser.pos.y);
-      ctx.stroke();
-    }
-    ctx.shadowBlur = 0;
-
-    const nowSec = performance.now() / 1000;
-    for (const bot of this.attractBots) {
-      if (!bot.alive) continue;
-      renderGuardianBot(ctx, bot, nowSec);
-    }
-    ctx.shadowBlur = 0;
-
-    ctx.restore();
-  }
-
-  // -------------------------------------------------------------- Render --
-  private render() {
-    const ctx = this.ctx;
-    const w = this.canvas.width, h = this.canvas.height;
-    ctx.fillStyle = THEME.colors.background;
-    ctx.fillRect(0, 0, w, h);
-
-    if (this.state === 'intro') {
-      this.intro?.render(ctx, w, h);
-      return;
-    }
-
-    if (this.state === 'menu') {
-      this.renderAttract();
-      return;
-    }
-
-    const nowSec = performance.now() / 1000;
-    const beatGlow = 1 + this.beatClock.pulse(nowSec) * 0.8;
-
-    ctx.save();
-    ctx.translate(this.camera.offset.x + this.camera.shakeOffset.x, this.camera.offset.y + this.camera.shakeOffset.y);
-    ctx.scale(this.camera.scale, this.camera.scale);
-
-    // Arena floor + grid.
-    ctx.fillStyle = 'rgba(255,255,255,0.015)';
-    ctx.fillRect(0, 0, this.maze.width, this.maze.height);
-    ctx.strokeStyle = THEME.colors.grid;
-    ctx.lineWidth = 1;
-    for (let x = 0; x <= this.maze.cols; x++) {
-      ctx.beginPath();
-      ctx.moveTo(x * this.maze.cellSize, 0);
-      ctx.lineTo(x * this.maze.cellSize, this.maze.height);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= this.maze.rows; y++) {
-      ctx.beginPath();
-      ctx.moveTo(0, y * this.maze.cellSize);
-      ctx.lineTo(this.maze.width, y * this.maze.cellSize);
-      ctx.stroke();
-    }
-
-    // Exit.
-    const exitPulse = 6 + Math.sin(nowSec * 5) * 4;
-    ctx.fillStyle = THEME.colors.exit;
-    ctx.shadowColor = THEME.colors.exit;
-    ctx.shadowBlur = 24 * beatGlow;
-    ctx.beginPath();
-    ctx.arc(this.maze.exit.x, this.maze.exit.y, 16 + exitPulse * 0.3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = '#05140d';
-    ctx.font = 'bold 14px Consolas';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('EXIT', this.maze.exit.x, this.maze.exit.y);
-
-    // Phase crystals.
-    for (const crystal of this.maze.phaseCrystals) {
-      const color = crystal.phase === 'cyan' ? THEME.colors.phaseCyan : THEME.colors.phaseMagenta;
-      ctx.save();
-      ctx.translate(crystal.pos.x, crystal.pos.y);
-      ctx.rotate(nowSec * 1.5);
-      ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 18 * beatGlow;
-      ctx.beginPath();
-      for (let i = 0; i < 4; i++) {
-        const a = (i / 4) * Math.PI * 2;
-        const r = crystal.radius * (i % 2 === 0 ? 1 : 0.55);
-        const px = Math.cos(a) * r, py = Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-      ctx.fillStyle = color;
-      ctx.font = 'bold 9px Consolas';
-      ctx.textAlign = 'center';
-      ctx.fillText('PHASE', crystal.pos.x, crystal.pos.y + crystal.radius + 9);
-    }
-
-    // Walls (incl. Phase-Shift + Gate styling).
-    for (const wall of this.maze.walls) {
-      if (wall.destroyed) continue;
-
-      if (wall.phaseTag) {
-        const active = wall.phaseTag === this.currentPhase;
-        const color = wall.phaseTag === 'cyan' ? THEME.colors.phaseCyan : THEME.colors.phaseMagenta;
-        ctx.globalAlpha = active ? 1 : 0.22;
-        ctx.fillStyle = color;
-        ctx.shadowColor = color;
-        ctx.shadowBlur = (active ? 16 : 4) * beatGlow;
-        ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
-        ctx.globalAlpha = 1;
-        continue;
-      }
-
-      if (wall.kind === 'gate') {
-        ctx.strokeStyle = THEME.colors.gate;
-        ctx.lineWidth = 3;
-        ctx.setLineDash([6, 4]);
-        ctx.shadowColor = THEME.colors.gate;
-        ctx.shadowBlur = 14 * beatGlow;
-        ctx.strokeRect(wall.x, wall.y, wall.w, wall.h);
-        ctx.setLineDash([]);
-        continue;
-      }
-
-      const color = wall.kind === 'destructible' ? THEME.colors.wallDestructible : THEME.colors.wallIndestructible;
-      ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = (wall.kind === 'destructible' ? 10 : 14) * beatGlow;
-      ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
-      if (wall.kind === 'destructible' && wall.hp < wall.maxHp) {
-        ctx.fillStyle = 'rgba(0,0,0,0.5)';
-        ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
-      }
-    }
-    ctx.shadowBlur = 0;
-
-    // Prisms.
-    for (const prism of this.maze.prisms) {
-      ctx.save();
-      ctx.translate(prism.pos.x, prism.pos.y);
-      ctx.rotate(Math.PI / 4);
-      ctx.fillStyle = THEME.colors.textPrimary;
-      ctx.shadowColor = THEME.colors.textPrimary;
-      ctx.shadowBlur = 16 * beatGlow;
-      ctx.fillRect(-prism.radius * 0.7, -prism.radius * 0.7, prism.radius * 1.4, prism.radius * 1.4);
-      ctx.restore();
-      ctx.fillStyle = THEME.colors.textPrimary;
-      ctx.font = 'bold 9px Consolas';
-      ctx.textAlign = 'center';
-      ctx.fillText('PRISME', prism.pos.x, prism.pos.y + prism.radius + 9);
-    }
-
-    // Sensors.
-    for (const sensor of this.maze.sensors) {
-      const color = BEAM_COLORS[sensor.color];
-      ctx.beginPath();
-      ctx.arc(sensor.pos.x, sensor.pos.y, sensor.radius, 0, Math.PI * 2);
-      if (sensor.lit) {
-        ctx.fillStyle = color;
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 18 * beatGlow;
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#060814';
-        ctx.font = 'bold 12px Consolas';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('✓', sensor.pos.x, sensor.pos.y);
-      } else {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 3;
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 8;
-        ctx.stroke();
-      }
-    }
-    ctx.shadowBlur = 0;
-
-    // Doors.
-    for (const door of this.maze.doors) {
-      const color = this.doorColor(door);
-      const pulse = 1 + Math.sin(door.pulsePhase) * 0.12;
-      ctx.beginPath();
-      ctx.arc(door.pos.x, door.pos.y, door.radius * pulse, 0, Math.PI * 2);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 3;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 16 * beatGlow;
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = color;
-      ctx.font = door.kind === 'sequence' ? 'bold 13px Consolas' : 'bold 20px Consolas';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(this.doorGlyph(door), door.pos.x, door.pos.y);
-    }
-
-    this.particles.render(ctx);
-
-    // Lasers.
-    for (const laser of this.lasers) {
-      ctx.strokeStyle = laser.color;
-      ctx.shadowColor = laser.color;
-      ctx.shadowBlur = laser.big ? 20 : 10;
-      ctx.lineWidth = laser.radius * (laser.big ? 1.6 : 1.2);
-      ctx.beginPath();
-      if (laser.trail.length > 0) {
-        ctx.moveTo(laser.trail[0].x, laser.trail[0].y);
-        for (const t of laser.trail) ctx.lineTo(t.x, t.y);
-      }
-      ctx.lineTo(laser.pos.x, laser.pos.y);
-      ctx.stroke();
-      ctx.fillStyle = laser.color;
-      ctx.beginPath();
-      ctx.arc(laser.pos.x, laser.pos.y, laser.radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.shadowBlur = 0;
-
-    // Bots (Museum Guardian Drones).
-    for (const bot of this.bots) {
-      if (!bot.alive) continue;
-      renderGuardianBot(ctx, bot, nowSec);
-    }
-
-    // Ghosts (Time-Echo clones).
-    for (const ghost of this.ghosts) {
-      ctx.save();
-      ctx.globalAlpha = 0.55;
-      ctx.strokeStyle = ghost.color;
-      ctx.lineWidth = 2.5;
-      ctx.shadowColor = ghost.color;
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.arc(ghost.pos.x, ghost.pos.y, ghost.radius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(ghost.pos.x, ghost.pos.y);
-      ctx.lineTo(ghost.pos.x + Math.cos(ghost.aimAngle) * (ghost.radius + 12), ghost.pos.y + Math.sin(ghost.aimAngle) * (ghost.radius + 12));
-      ctx.stroke();
-      ctx.restore();
-    }
-    ctx.shadowBlur = 0;
-
-    // Players.
-    for (const player of this.players) {
-      renderPlayerCharacter(ctx, player, nowSec);
-    }
-
-    // Exit direction indicator (after a Mimic Door relocates it, or during final 25s).
-    const showCompass = this.settings.mode !== 'survival' && (this.exitIndicatorTimeLeft > 0 || this.timeRemaining <= 25);
-    if (showCompass && this.players[0]) {
-      const p1 = this.players[0];
-      const angle = Math.atan2(this.maze.exit.y - p1.pos.y, this.maze.exit.x - p1.pos.x);
-      const r = p1.radius + 26;
-      const arrowColor = this.exitIndicatorTimeLeft > 0 ? THEME.colors.mimic : THEME.colors.exit;
-      ctx.save();
-      ctx.translate(p1.pos.x + Math.cos(angle) * r, p1.pos.y + Math.sin(angle) * r);
-      ctx.rotate(angle);
-      ctx.fillStyle = arrowColor;
-      ctx.shadowColor = arrowColor;
-      ctx.shadowBlur = 14;
-      ctx.beginPath();
-      ctx.moveTo(10, 0);
-      ctx.lineTo(-8, -7);
-      ctx.lineTo(-8, 7);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-
-    ctx.restore();
-  }
-
   destroy() {
-    cancelAnimationFrame(this.rafId);
     this.audio.stopMusic();
     this.input.destroy();
     this.hud?.destroy();
