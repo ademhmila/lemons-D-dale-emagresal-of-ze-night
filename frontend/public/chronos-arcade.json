@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "slot": 1,
+  "slug": "dedale-du-musee-2046",
+  "title": {
+    "fr": "Dédale du Musée 2046",
+    "en": "Museum Maze 2046",
+    "ar": "متاهة متحف 2046"
+  },
+  "subtitle": {
+    "fr": "Labyrinthe néon multijoueur : tirez, esquivez, atteignez la sortie",
+    "en": "Neon multiplayer maze: shoot, dodge, reach the exit",
+    "ar": "متاهة نيون متعددة اللاعبين: أطلق النار، تفادَ، واصل إلى المخرج"
+  },
+  "sponsor": "Équipe Dédale du Musée 2046",
+  "accentColor": "#00E5FF",
+  "controlsHint": "WASD/Flèches + Souris pour viser/tirer",
+  "entryPath": "/",
+  "viewport": {
+    "recommendedRatio": "16:10",
+    "minWidth": 360
+  },
+  "license": "MIT"
+}

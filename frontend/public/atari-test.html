@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CHRONOS 2046 — Atari Cabinet Iframe Simulator</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0b1020; color: #e2e8f0; display: grid; grid-template-columns: 1fr 320px; height: 100vh; }
+    .cabinet { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+    iframe { flex: 1; width: 100%; border: 4px solid #00e5ff; border-radius: 16px; background: #000; }
+    aside { border-left: 1px solid #1e293b; padding: 16px; overflow-y: auto; font-size: 13px; }
+    button { background: #00e5ff; color: #041018; border: 0; padding: 8px 12px; border-radius: 8px; font-weight: 700; cursor: pointer; margin-bottom: 8px; width: 100%; }
+    pre { background: #111827; padding: 10px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="cabinet">
+    <strong>Atari CRT Screen Preview (<code>/</code>)</strong>
+    <iframe id="crt" src="/"></iframe>
+  </div>
+  <aside>
+    <h3>Bridge Diagnostics</h3>
+    <button id="sendSquad">Send Mock Squad State</button>
+    <button id="checkManifest">Fetch /chronos-arcade.json</button>
+    <pre id="log">Waiting for events...</pre>
+  </aside>
+  <script>
+    const crt = document.getElementById('crt');
+    const logEl = document.getElementById('log');
+    const log = (label, data) => {
+      logEl.textContent = `[${new Date().toLocaleTimeString()}] ${label}\n${JSON.stringify(data, null, 2)}\n\n` + logEl.textContent;
+    };
+
+    const sendMockSquad = () => {
+      crt.contentWindow?.postMessage({
+        type: 'chronos:squad_state',
+        slug: 'test-slot',
+        connected: true,
+        locale: 'fr',
+        theme: 'dark',
+        localPlayer: { id: 'p1', name: 'Explorer-01', color: '#00BFA5', archetype: 'chrono' },
+        peers: [{ id: 'p2', name: 'Nova-02', color: '#FF6B9D', archetype: 'nova' }],
+        scores: [{ playerId: 'p2', name: 'Nova-02', color: '#FF6B9D', score: 420, updatedAt: Date.now() }],
+      }, '*');
+      log('SENT -> chronos:squad_state', { ok: true });
+    };
+
+    crt.addEventListener('load', sendMockSquad);
+    document.getElementById('sendSquad').onclick = sendMockSquad;
+
+    document.getElementById('checkManifest').onclick = async () => {
+      try {
+        const res = await fetch('/chronos-arcade.json');
+        const json = await res.json();
+        log('MANIFEST /chronos-arcade.json', json);
+      } catch (e) {
+        log('MANIFEST ERROR', { message: String(e) });
+      }
+    };
+
+    window.addEventListener('message', (ev) => {
+      if (ev.data && typeof ev.data === 'object' && String(ev.data.type || '').startsWith('chronos:')) {
+        log('RECEIVED <- ' + ev.data.type, ev.data);
+      }
+    });
+  </script>
+</body>
+</html>

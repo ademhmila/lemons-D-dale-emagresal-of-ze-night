@@ -461,6 +461,14 @@ export class GameEngine {
       compliant: this.matchCompliant,
     };
 
+    // CHRONOS 2046 Atari Cabinet bridge: no-ops outside the museum iframe.
+    window.ChronosAtari?.submitScore(p1Stats.score);
+    window.ChronosAtari?.emitEvent(won ? 'victory' : 'defeat', {
+      score: p1Stats.score,
+      mode: this.settings.mode,
+      level: this.currentLevel?.id ?? null,
+    });
+
     const squadResults = this.players.map((p) => {
       const s = this.stats.get(p.id)!;
       if (won && p.id !== 'p1') s.score += bonus;
