@@ -4,6 +4,7 @@ import { EngineDriver } from './EngineDriver';
 import { Floor } from './Floor';
 import { Walls } from './Walls';
 import { Props } from './Props';
+import { Exit } from './Exit';
 import { Characters } from './Characters';
 import { BotsInstanced } from './BotsInstanced';
 import { LasersInstanced } from './LasersInstanced';
@@ -22,6 +23,7 @@ export function GameScene({ engine }: { engine: GameEngine }) {
       <Floor engine={engine} />
       <Walls engine={engine} />
       <Props engine={engine} />
+      <Exit engine={engine} />
       <Characters engine={engine} />
       <BotsInstanced engine={engine} />
       <LasersInstanced engine={engine} />

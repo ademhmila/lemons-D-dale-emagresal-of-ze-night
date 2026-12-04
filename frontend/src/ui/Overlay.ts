@@ -92,6 +92,13 @@ export class Overlay {
         if (selectedMode === 'survival' && timerSeconds === 90) timerSeconds = 120;
         else if (selectedMode !== 'survival' && timerSeconds === 120) timerSeconds = 90;
         timerInput.value = String(timerSeconds);
+        // Picking a non-Classic mode is an explicit choice — it must stick, not get
+        // silently reverted back to Classic by syncComplianceUI()'s official-mode lock.
+        if (selectedMode !== 'classic' && strictChallenge) {
+          strictChallenge = false;
+          strictCheck.checked = false;
+          localStorage.setItem('neon-laser-maze:strictChallenge', 'false');
+        }
         cards.forEach((c) => c.el.classList.toggle('selected', c.mode === selectedMode));
         syncComplianceUI();
       };
