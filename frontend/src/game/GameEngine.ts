@@ -21,6 +21,7 @@ import { loadPrefs, savePrefs, type GamePrefs } from './preferences';
 import { loadProgress, recordLevelResult, saveProgress, type ProgressState } from './progress';
 import { circleRectPush, dist, generateSeed, normalize, randRange } from './utils';
 import { Overlay } from '../ui/Overlay';
+import { TouchControls } from '../ui/TouchControls';
 
 export type GameState = 'intro' | 'menu' | 'playing' | 'paused' | 'finishing' | 'losing' | 'gameover' | 'spectating';
 
@@ -62,6 +63,17 @@ export class GameEngine {
   beatClock = new BeatClock();
   /** Updated every frame by CameraRig's Three.js Raycaster against the y=0 arena plane. */
   worldMouse: Vec2 | null = null;
+
+  // --- Touch controls (mobile) — set by TouchControls, consumed by updatePlayer() for 'p1' only.
+  // All null/false by default, so desktop keyboard/mouse play is completely unaffected. ---
+  touchControls: TouchControls;
+  touchMoveDir: Vec2 | null = null;
+  touchAimDir: Vec2 | null = null;
+  touchFiring = false;
+  touchFireJustReleased = false;
+  private touchDashRequested = false;
+  /** The live Three.js renderer (set once by App's onCreated), used to scale pixel ratio by Graphics Quality. */
+  renderer: THREE.WebGLRenderer | null = null;
 
   state: GameState = 'menu';
   intro: Intro | null = null;
@@ -139,6 +151,14 @@ export class GameEngine {
     this.canvas = canvasRoot as HTMLCanvasElement;
     this.overlay = new Overlay(overlayRoot);
     this.input = new InputManager(this.canvas);
+    this.touchControls = new TouchControls(overlayRoot, this);
+
+    // Web Audio needs a real user gesture to start — unlock on the very first
+    // touch/click/key anywhere, so SFX never stay silently suspended on mobile.
+    const unlockAudio = () => this.audio.warmUp();
+    window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
+    window.addEventListener('touchstart', unlockAudio, { once: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { once: true });
 
     window.addEventListener('resize', () => this.handleResize());
     this.handleResize();
@@ -191,6 +211,23 @@ export class GameEngine {
     const scale = this.prefs.graphicsQuality === 'low' ? 0.45 : this.prefs.graphicsQuality === 'medium' ? 0.75 : 1;
     this.particles.qualityScale = scale;
     this.particles.glowEnabled = this.prefs.graphicsQuality !== 'low';
+
+    if (this.renderer) {
+      const deviceCap = Math.min(window.devicePixelRatio || 1, 2);
+      const qualityCap = this.prefs.graphicsQuality === 'low' ? 1 : this.prefs.graphicsQuality === 'medium' ? 1.5 : 2;
+      this.renderer.setPixelRatio(Math.min(deviceCap, qualityCap));
+    }
+  }
+
+  /** Called once by App's onCreated with the live WebGLRenderer, so quality changes can live-adjust pixel ratio. */
+  setRenderer(renderer: THREE.WebGLRenderer) {
+    this.renderer = renderer;
+    this.applyPrefs();
+  }
+
+  /** A Dash press from the on-screen touch button — consumed (and cleared) on the next updatePlayer() for 'p1'. */
+  requestTouchDash() {
+    this.touchDashRequested = true;
   }
 
   private showSettings() {
@@ -379,7 +416,7 @@ export class GameEngine {
     this.cameraMode = this.cameraMode === 'tactical' ? 'action' : 'tactical';
   }
 
-  private togglePause() {
+  togglePause() {
     if (this.state === 'playing') {
       this.state = 'paused';
       this.audio.stopMusic();
@@ -577,6 +614,7 @@ export class GameEngine {
     } else if (this.state === 'menu') this.updateAttract(dt);
 
     this.input.endFrame();
+    this.touchFireJustReleased = false;
   }
 
   private updateFinishing(dt: number) {
@@ -773,15 +811,17 @@ export class GameEngine {
 
     let move: Vec2 = { x: 0, y: 0 };
     if (player.id === 'p1') {
-      move = this.input.getMovement(player.keyScheme);
+      move = this.touchMoveDir ?? this.input.getMovement(player.keyScheme);
     } else {
       move = this.input.getMovement('arrows');
     }
 
     const dashUnlocked = player.id === 'p1' && this.progress.unlockedPowerIds.includes('dash');
+    const dashRequested = player.id === 'p1' && this.touchDashRequested;
+    if (dashRequested) this.touchDashRequested = false;
     if (
       dashUnlocked &&
-      (this.input.wasJustPressed('ShiftLeft') || this.input.wasJustPressed('ShiftRight')) &&
+      (this.input.wasJustPressed('ShiftLeft') || this.input.wasJustPressed('ShiftRight') || dashRequested) &&
       player.dashCooldownLeft <= 0 &&
       player.dashTimeLeft <= 0
     ) {
@@ -813,21 +853,26 @@ export class GameEngine {
     }
     player.clampToWorld(this.maze.width, this.maze.height);
 
-    // Aim (uses Three.js raycasted ground intersection when available so Action 3D tilt stays exact).
-    if (player.usesMouseAim) {
+    // Aim: the right touch stick (p1 only) takes priority when active, then mouse/raycast, then last move dir.
+    if (player.id === 'p1' && this.touchAimDir) {
+      player.aimAngle = Math.atan2(this.touchAimDir.y, this.touchAimDir.x);
+    } else if (player.usesMouseAim) {
       const worldMouse = this.worldMouse ?? this.screenToWorld(this.input.mouse);
       player.aimAngle = Math.atan2(worldMouse.y - player.pos.y, worldMouse.x - player.pos.x);
     } else {
       player.aimAngle = Math.atan2(player.lastMoveDir.y, player.lastMoveDir.x);
     }
 
-    // Fire / Charge Shot (Mouse click, plus Space in 1-player mode).
+    // Fire / Charge Shot (Mouse click, touch aim-stick, plus Space in 1-player mode).
     const allowSpace = player.usesMouseAim && !this.settings.twoPlayer;
+    const usesTouchFire = player.id === 'p1';
     const fireKeyDown = player.usesMouseAim
-      ? this.input.mouseDown || (allowSpace && this.input.isDown('Space'))
+      ? this.input.mouseDown || (usesTouchFire && this.touchFiring) || (allowSpace && this.input.isDown('Space'))
       : this.input.isDown('Enter');
     const fireKeyReleased = player.usesMouseAim
-      ? this.input.mouseJustReleased || (allowSpace && this.input.wasJustReleased('Space'))
+      ? this.input.mouseJustReleased ||
+        (usesTouchFire && this.touchFireJustReleased) ||
+        (allowSpace && this.input.wasJustReleased('Space'))
       : this.input.wasJustReleased('Enter');
     const chargingAvailable = player.effects.chargeShot > 0;
 
@@ -1647,6 +1692,7 @@ export class GameEngine {
     this.input.destroy();
     this.hud?.destroy();
     this.spectatorHud?.destroy();
+    this.touchControls.destroy();
   }
 }
 

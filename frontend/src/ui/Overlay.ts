@@ -4,7 +4,7 @@ import { fetchLeaderboard, submitScore } from '../net/api';
 import { generateSeed } from '../game/utils';
 import { getLevel, LEVELS, SECTORS, type LevelDef, type SectorId } from '../game/levels';
 import { LEVEL_MAP_NODES, MAP_WORLD_HEIGHT, MAP_WORLD_WIDTH, levelMapConnections } from '../game/levelMapLayout';
-import type { GamePrefs, GraphicsQuality } from '../game/preferences';
+import type { GamePrefs, GraphicsQuality, TouchControlsMode } from '../game/preferences';
 import { highestEndlessLevelId, isLevelUnlocked, type ProgressState } from '../game/progress';
 import type { PowerDef } from '../game/powers';
 import { ARTIFACTS } from '../game/artifacts';
@@ -948,6 +948,29 @@ export class Overlay {
     };
     qualityRow.append(document.createTextNode('QUALITÉ GRAPHIQUE :'), qualitySelect);
 
+    const touchRow = document.createElement('label');
+    touchRow.className = 'toggle-row';
+    const touchSelect = document.createElement('select');
+    touchSelect.className = 'neon-input';
+    touchSelect.style.minWidth = '170px';
+    touchSelect.style.padding = '6px 10px';
+    for (const opt of [
+      { value: 'auto', label: 'AUTO (détection tactile)' },
+      { value: 'always', label: 'TOUJOURS AFFICHÉS' },
+      { value: 'off', label: 'DÉSACTIVÉS' },
+    ]) {
+      const el = document.createElement('option');
+      el.value = opt.value;
+      el.textContent = opt.label;
+      if (prefs.touchControls === opt.value) el.selected = true;
+      touchSelect.appendChild(el);
+    }
+    touchSelect.onchange = () => {
+      prefs.touchControls = touchSelect.value as TouchControlsMode;
+      onUpdatePrefs({ ...prefs });
+    };
+    touchRow.append(document.createTextNode('COMMANDES TACTILES :'), touchSelect);
+
     const note = document.createElement('div');
     note.className = 'small-note';
     note.textContent = 'Les étoiles, réglages et meilleurs scores restent sauvegardés sur cet appareil.';
@@ -957,7 +980,7 @@ export class Overlay {
     backBtn.textContent = 'MENU PRINCIPAL';
     backBtn.onclick = onBack;
 
-    panel.append(title, toggleRow, introRow, shakeRow, qualityRow, note, backBtn);
+    panel.append(title, toggleRow, introRow, shakeRow, qualityRow, touchRow, note, backBtn);
   }
 
   private rankForRun(won: boolean, score: number, stars?: number): { label: string; color: string } {

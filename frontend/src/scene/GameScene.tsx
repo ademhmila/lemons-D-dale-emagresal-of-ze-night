@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { EffectComposer, Bloom } from '@react-three/postprocessing';
 import * as THREE from 'three';
@@ -82,8 +82,19 @@ function ArenaLighting({ engine }: { engine: GameEngine }) {
   );
 }
 
+/** Tracks engine.prefs.graphicsQuality via useFrame (cheap ref compare) and only re-renders on an actual change. */
+function useGraphicsQuality(engine: GameEngine) {
+  const [quality, setQuality] = useState(engine.prefs.graphicsQuality);
+  useFrame(() => {
+    if (engine.prefs.graphicsQuality !== quality) setQuality(engine.prefs.graphicsQuality);
+  });
+  return quality;
+}
+
 /** Composes the full 3D scene tree and drives the simulation, once per engine instance. */
 export function GameScene({ engine }: { engine: GameEngine }) {
+  const quality = useGraphicsQuality(engine);
+
   return (
     <>
       <EngineDriver engine={engine} />
@@ -97,10 +108,13 @@ export function GameScene({ engine }: { engine: GameEngine }) {
       <BotsInstanced engine={engine} />
       <LasersInstanced engine={engine} />
       <ParticlesGPU engine={engine} />
-      <EffectComposer multisampling={0}>
-        <Bloom intensity={0.9} luminanceThreshold={0.25} luminanceSmoothing={0.3} mipmapBlur radius={0.6} />
-        <DefeatGlitch engine={engine} />
-      </EffectComposer>
+      {quality !== 'low' && (
+        // Skipped entirely on Low: post-processing is one of the costliest passes on mobile GPUs.
+        <EffectComposer multisampling={0}>
+          <Bloom intensity={0.9} luminanceThreshold={0.25} luminanceSmoothing={0.3} mipmapBlur radius={0.6} />
+          <DefeatGlitch engine={engine} />
+        </EffectComposer>
+      )}
     </>
   );
 }
