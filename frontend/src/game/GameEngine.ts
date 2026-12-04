@@ -1,15 +1,18 @@
+import * as THREE from 'three';
 import { BEAM_COLORS, CHARACTERS, GAME, PLAYER_COLORS, THEME, type BeamColor, type CharacterId, type PhaseTag } from '../config';
 import { clampPlayerCount, enforceChallengeSettings, validateChallengeCompliance } from '../challengeRules';
 import type { GameMode, MatchSettings, ScoreSubmission, Vec2 } from '../types';
 import { AudioEngine } from './AudioEngine';
+import { unlockRandomArtifact } from './artifactProgress';
 import { BeatClock } from './BeatClock';
 import { Bot } from './Bot';
 import { Camera } from './Camera';
 import { Ghost, type EchoFrame } from './Ghost';
 import { HUD, type HudState } from './HUD';
+import { SpectatorHud } from './SpectatorHud';
 import { InputManager } from './Input';
 import { Laser } from './Laser';
-import { activeWalls, generateMaze, rollDoorEffect, wallRect, type Door, type MazeOptions, type MazeResult } from './Maze';
+import { activeWalls, generateMaze, pickMutatedKind, rollDoorEffect, wallRect, type Door, type MazeOptions, type MazeResult } from './Maze';
 import { getLevel, LEVELS, type LevelDef } from './levels';
 import { getSkipIntro, Intro, setSkipIntro } from './Intro';
 import { ParticleSystem } from './Particles';
@@ -19,7 +22,7 @@ import { loadProgress, recordLevelResult, saveProgress, type ProgressState } fro
 import { circleRectPush, dist, generateSeed, normalize, randRange } from './utils';
 import { Overlay } from '../ui/Overlay';
 
-export type GameState = 'intro' | 'menu' | 'playing' | 'paused' | 'finishing' | 'losing' | 'gameover';
+export type GameState = 'intro' | 'menu' | 'playing' | 'paused' | 'finishing' | 'losing' | 'gameover' | 'spectating';
 
 export interface PlayerStats {
   score: number;
@@ -51,12 +54,14 @@ const SEQUENCE_ORDER = ['cyan', 'rose', 'yellow'] as const;
 export class GameEngine {
   private canvas: HTMLCanvasElement;
   overlay: Overlay;
-  private input: InputManager;
+  input: InputManager;
   audio = new AudioEngine();
   camera = new Camera();
   particles = new ParticleSystem();
   hud: HUD | null = null;
   beatClock = new BeatClock();
+  /** Updated every frame by CameraRig's Three.js Raycaster against the y=0 arena plane. */
+  worldMouse: Vec2 | null = null;
 
   state: GameState = 'menu';
   intro: Intro | null = null;
@@ -71,6 +76,28 @@ export class GameEngine {
   currentPhase: 'cyan' | 'magenta' = 'cyan';
   exitIndicatorTimeLeft = 0;
 
+  /** 'tactical' = top-down overview, 'action' = tilted 3rd-person follow — toggled with [V]. */
+  cameraMode: 'tactical' | 'action' = 'tactical';
+  /** Set every frame by CameraRig (the live R3F camera) so mouse-aim raycasting stays accurate in either view. */
+  activeCamera: THREE.Camera | null = null;
+  private raycaster = new THREE.Raycaster();
+  private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private lastMazeOpts: Partial<MazeOptions> = {};
+
+  // --- Live Spectator View (host side: hosting a watchable room) ---
+  spectatorRoomCode: string | null = null;
+  spectatorCount = 0;
+  private spectatorSocket: WebSocket | null = null;
+  private spectatorSnapshotAccum = 0;
+
+  // --- Live Spectator View (client side: ?watch=CODE, this tab IS the spectator) ---
+  spectatorHud: SpectatorHud | null = null;
+  private watchSocket: WebSocket | null = null;
+  private watchRoster: { id: string; character: CharacterId; color: string; nickname: string; isHuman: boolean }[] = [];
+  private watchPlayers = new Map<string, Player>();
+  private watchBotPool: Bot[] = [];
+  private watchScore = 0;
+
   settings: MatchSettings = {
     mode: 'classic',
     playerCount: 1,
@@ -79,7 +106,7 @@ export class GameEngine {
     seed: '',
     character: 'explorateur',
     timerSeconds: GAME.defaultTimer,
-    modifiers: { noBots: false, noMalus: false },
+    modifiers: { noBots: false, noMalus: false, blackout: false },
     strictChallenge: true,
   };
   matchCompliant = true;
@@ -117,7 +144,10 @@ export class GameEngine {
     this.handleResize();
     this.applyPrefs();
 
-    if (getSkipIntro()) {
+    const watchCode = new URLSearchParams(location.search).get('watch');
+    if (watchCode) {
+      this.startSpectating(watchCode.toUpperCase());
+    } else if (getSkipIntro()) {
       this.showMenu();
     } else {
       this.state = 'intro';
@@ -138,7 +168,7 @@ export class GameEngine {
       seed: level.seed,
       character,
       timerSeconds: level.timer,
-      modifiers: { noBots: false, noMalus: false },
+      modifiers: { noBots: false, noMalus: false, blackout: false },
       strictChallenge: true,
       levelId: level.id,
     });
@@ -150,6 +180,10 @@ export class GameEngine {
       (level) => this.startLevel(level),
       () => this.showMenu(),
     );
+  }
+
+  private showArtifacts() {
+    this.overlay.showArtifactsGallery(() => this.showMenu());
   }
 
   private applyPrefs() {
@@ -200,10 +234,13 @@ export class GameEngine {
 
   // ---------------------------------------------------------------- Menu --
   private showMenu() {
+    this.closeSpectatorSockets();
     this.state = 'menu';
     this.intro = null;
     this.hud?.destroy();
     this.hud = null;
+    this.spectatorHud?.destroy();
+    this.spectatorHud = null;
     this.audio.stopMusic();
     this.startAttractMode();
     this.overlay.showMainMenu(
@@ -211,6 +248,7 @@ export class GameEngine {
       () => this.overlay.showLeaderboard(() => this.showMenu()),
       () => this.showLevelMap(),
       () => this.showSettings(),
+      () => this.showArtifacts(),
     );
   }
 
@@ -234,7 +272,7 @@ export class GameEngine {
       playerCount: clampedCount,
       twoPlayer: clampedCount >= 2,
       timerSeconds: rawSettings.timerSeconds ?? (rawSettings.mode === 'survival' ? 120 : GAME.defaultTimer),
-      modifiers: rawSettings.modifiers ?? { noBots: false, noMalus: false },
+      modifiers: rawSettings.modifiers ?? { noBots: false, noMalus: false, blackout: false },
     };
 
     if (effective.strictChallenge) {
@@ -258,6 +296,8 @@ export class GameEngine {
       : effective.modifiers?.noBots
         ? { botCount: 0 }
         : {};
+    this.lastMazeOpts = mazeOpts;
+    this.lastMazeOpts = mazeOpts;
     this.maze = generateMaze(
       seed,
       level?.cols ?? GAME.mazeCols,
@@ -308,6 +348,7 @@ export class GameEngine {
     this.particles.clear();
     this.currentPhase = 'cyan';
     this.exitIndicatorTimeLeft = 0;
+    this.cameraMode = 'tactical';
     this.effectiveBpm = GAME.beatBpm * (level?.beatBpmMult ?? 1);
     this.beatClock = new BeatClock(this.effectiveBpm);
 
@@ -325,10 +366,17 @@ export class GameEngine {
       this.audio.setMuted(muted);
     };
     this.hud.onPauseClick = () => this.togglePause();
+    this.hud.onCameraToggle = () => this.toggleCameraMode();
+    this.hud.onShareClick = () => this.shareSpectatorLink();
     this.hud.setSequenceDisplay([...SEQUENCE_ORDER], 0);
     this.audio.startMusic(this.effectiveBpm);
 
     this.state = 'playing';
+    this.sendSpectatorMeta();
+  }
+
+  toggleCameraMode() {
+    this.cameraMode = this.cameraMode === 'tactical' ? 'action' : 'tactical';
   }
 
   private togglePause() {
@@ -339,6 +387,7 @@ export class GameEngine {
         () => this.togglePause(),
         () => this.startMatch(this.settings),
         () => this.showMenu(),
+        () => this.shareSpectatorLink(),
       );
     } else if (this.state === 'paused') {
       this.overlay.hide();
@@ -482,6 +531,7 @@ export class GameEngine {
         () => this.startMatch(this.settings),
         openLeaderboards,
         () => this.showMenu(),
+        () => this.showArtifacts(),
       );
     }
   }
@@ -499,6 +549,10 @@ export class GameEngine {
       this.togglePause();
     }
 
+    if ((this.state === 'playing' || this.state === 'spectating') && this.input.wasJustPressed('KeyV')) {
+      this.toggleCameraMode();
+    }
+
     if (this.state === 'intro') {
       if (this.input.wasJustPressed('Space') || this.input.wasJustPressed('Enter') || this.input.mouseJustReleased) {
         this.intro?.skip();
@@ -509,7 +563,10 @@ export class GameEngine {
     if (this.state === 'playing') this.update(dt);
     else if (this.state === 'finishing') this.updateFinishing(dt);
     else if (this.state === 'losing') this.updateLosing(dt);
-    else if (this.state === 'menu') this.updateAttract(dt);
+    else if (this.state === 'spectating') {
+      this.camera.update(dt);
+      this.particles.update(dt);
+    } else if (this.state === 'menu') this.updateAttract(dt);
 
     this.input.endFrame();
   }
@@ -572,11 +629,33 @@ export class GameEngine {
     return this.defeatGlitchTimer / this.defeatGlitchDuration;
   }
 
+  /**
+   * Converts a CSS-pixel mouse position into game-space (x,y) by raycasting
+   * the live R3F camera (set each frame by CameraRig) against the y=0
+   * ground plane. Works identically whether the camera is the top-down
+   * 'tactical' view or the tilted 'action' view — unlike the old 2D-affine
+   * math, this needs no assumption about the camera being orthographic.
+   * Falls back to the legacy affine formula if the R3F camera isn't wired
+   * up yet (e.g. the very first frame).
+   */
   private screenToWorld(p: Vec2): Vec2 {
-    return {
-      x: (p.x - this.camera.offset.x) / this.camera.scale,
-      y: (p.y - this.camera.offset.y) / this.camera.scale,
-    };
+    const cam = this.activeCamera;
+    if (!cam || this.viewportWidth <= 0 || this.viewportHeight <= 0) {
+      return {
+        x: (p.x - this.camera.offset.x) / this.camera.scale,
+        y: (p.y - this.camera.offset.y) / this.camera.scale,
+      };
+    }
+    const ndc = new THREE.Vector2((p.x / this.viewportWidth) * 2 - 1, -(p.y / this.viewportHeight) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, cam);
+    const hit = new THREE.Vector3();
+    const didHit = this.raycaster.ray.intersectPlane(this.groundPlane, hit);
+    if (!didHit) {
+      const fallback = this.players[0]?.pos ?? { x: 0, y: 0 };
+      return { x: fallback.x, y: fallback.y };
+    }
+    // World X,Z maps back to game-space X,Y — the same convention every scene/*.tsx component uses.
+    return { x: hit.x, y: hit.z };
   }
 
   // -------------------------------------------------------------- Update --
@@ -665,6 +744,12 @@ export class GameEngine {
     this.particles.update(dt);
     this.checkWinCondition();
     this.updateHud();
+
+    this.spectatorSnapshotAccum += dt;
+    if (this.spectatorSnapshotAccum >= 0.065) {
+      this.spectatorSnapshotAccum = 0;
+      this.sendSpectatorSnapshot();
+    }
   }
 
   private updatePlayer(player: Player, dt: number, walls = this.maze.walls) {
@@ -720,9 +805,9 @@ export class GameEngine {
     }
     player.clampToWorld(this.maze.width, this.maze.height);
 
-    // Aim.
+    // Aim (uses Three.js raycasted ground intersection when available so Action 3D tilt stays exact).
     if (player.usesMouseAim) {
-      const worldMouse = this.screenToWorld(this.input.mouse);
+      const worldMouse = this.worldMouse ?? this.screenToWorld(this.input.mouse);
       player.aimAngle = Math.atan2(worldMouse.y - player.pos.y, worldMouse.x - player.pos.x);
     } else {
       player.aimAngle = Math.atan2(player.lastMoveDir.y, player.lastMoveDir.x);
@@ -1007,6 +1092,18 @@ export class GameEngine {
     for (const door of this.maze.doors) {
       door.pulsePhase += dt * 2;
       if (door.cooldownLeft > 0) door.cooldownLeft -= dt;
+      if (door.mutationFlashT > 0) door.mutationFlashT -= dt;
+
+      if (door.mutationTimer !== null) {
+        door.mutationTimer -= dt;
+        if (door.mutationTimer <= 0) {
+          door.kind = pickMutatedKind(door.kind);
+          door.mutationTimer = randRange(12, 15);
+          door.mutationFlashT = 0.6;
+          this.particles.burst(door.pos, this.doorColor(door), 14, 160, 0.4);
+          this.audio.doorMutate();
+        }
+      }
 
       for (const player of this.players) {
         if (player.doorCooldownLeft > 0) continue;
@@ -1026,6 +1123,7 @@ export class GameEngine {
           case 'mystery':
             stats.score += this.pointsFor(player.id, 50);
             this.applyRandomEffect(player);
+            this.maybeUnlockArtifact(player);
             break;
           case 'pact':
             this.handlePactDoor(player, stats);
@@ -1120,7 +1218,16 @@ export class GameEngine {
     }
   }
 
+  /** Mystery doors and completed Cyan→Rose→Yellow sequences each have a chance to surface a new Musée 2046 lore exhibit — purely cosmetic, never touches score/timer. */
+  private maybeUnlockArtifact(player: Player) {
+    if (Math.random() >= 0.35) return;
+    const artifact = unlockRandomArtifact();
+    if (!artifact || player !== this.players[0]) return;
+    this.hud?.flashMessage(`🏛️ ${artifact.year} · ${artifact.title}`, THEME.colors.accentTertiary, 2600);
+  }
+
   private triggerSequenceCombo(player: Player) {
+    this.maybeUnlockArtifact(player);
     this.audio.sequenceFanfare();
     this.particles.ring(player.pos, THEME.colors.accentTertiary, 28, 260);
     this.particles.shockwave(player.pos, THEME.colors.accentTertiary, 120, 0.55, 3.5);
@@ -1283,10 +1390,251 @@ export class GameEngine {
     this.attractParticles.update(dt);
   }
 
+  // --------------------------------------------------- Live Spectator --
+  private wsEndpoint(): string {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+
+  private closeSpectatorSockets() {
+    try { this.spectatorSocket?.close(); } catch { /* ignore */ }
+    try { this.watchSocket?.close(); } catch { /* ignore */ }
+    this.spectatorSocket = null;
+    this.watchSocket = null;
+    this.spectatorRoomCode = null;
+    this.spectatorCount = 0;
+  }
+
+  private buildMetaPayload() {
+    return {
+      seed: this.settings.seed,
+      cols: this.maze.cols,
+      rows: this.maze.rows,
+      mazeOpts: this.lastMazeOpts,
+      blackout: !!this.settings.modifiers?.blackout,
+      roster: this.players.map((p) => ({
+        id: p.id,
+        character: p.character,
+        color: p.color,
+        nickname: p.nickname,
+        isHuman: p.isHuman,
+      })),
+    };
+  }
+
+  private sendSpectatorMeta() {
+    this.closeSpectatorSockets();
+    try {
+      const ws = new WebSocket(this.wsEndpoint());
+      this.spectatorSocket = ws;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'join-host' }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === 'host-joined' && typeof msg.code === 'string') {
+            this.spectatorRoomCode = msg.code;
+            this.hud?.setShareInfo(msg.code, this.spectatorCount);
+            ws.send(JSON.stringify({ type: 'meta', meta: this.buildMetaPayload() }));
+          } else if (msg.type === 'spectator-count') {
+            this.spectatorCount = Number(msg.count) || 0;
+            this.hud?.setShareInfo(this.spectatorRoomCode, this.spectatorCount);
+          } else if (msg.type === 'cheer' && typeof msg.emoji === 'string') {
+            const focal = this.players[0];
+            if (focal) this.particles.popText(focal.pos, msg.emoji, THEME.colors.accentTertiary, 1.3);
+            this.hud?.flashMessage(`SPECTATEUR ${msg.emoji}`, THEME.colors.accentTertiary, 1000);
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+    } catch {
+      this.spectatorSocket = null;
+    }
+  }
+
+  private sendSpectatorSnapshot() {
+    const ws = this.spectatorSocket;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !this.spectatorRoomCode) return;
+    const snapshot = {
+      timeRemaining: this.timeRemaining,
+      currentPhase: this.currentPhase,
+      exit: this.maze.exit,
+      destroyedWallIndices: this.maze.walls.reduce<number[]>((acc, w, idx) => {
+        if (w.destroyed) acc.push(idx);
+        return acc;
+      }, []),
+      doors: this.maze.doors.map((d) => ({
+        kind: d.kind,
+        mutationTimer: d.mutationTimer,
+        mutationFlashT: d.mutationFlashT,
+      })),
+      sensorsLit: this.maze.sensors.map((s) => s.lit),
+      players: this.players.map((p) => ({
+        id: p.id,
+        x: p.pos.x,
+        y: p.pos.y,
+        aim: p.aimAngle,
+        shield: p.effects.shield > 0,
+        hit: p.hitFlashTime > 0,
+        score: this.stats.get(p.id)?.score ?? 0,
+      })),
+      bots: this.bots
+        .filter((b) => b.alive)
+        .map((b) => ({ x: b.pos.x, y: b.pos.y, hit: b.hitFlashTime > 0 })),
+      lasers: this.lasers.map((l) => ({
+        x: l.pos.x,
+        y: l.pos.y,
+        vx: l.vel.x,
+        vy: l.vel.y,
+        color: l.color,
+        big: l.big,
+      })),
+    };
+    ws.send(JSON.stringify({ type: 'snapshot', snapshot }));
+  }
+
+  shareSpectatorLink() {
+    const code = this.spectatorRoomCode;
+    if (!code) {
+      this.hud?.flashMessage('SALLE SPECTATEUR NON PRÊTE', THEME.colors.danger, 1300);
+      return;
+    }
+    const url = `${window.location.origin}/?watch=${code}`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    this.hud?.flashMessage(`👁️ LIEN COPIÉ (${code})`, THEME.colors.accentPrimary, 2000);
+  }
+
+  private startSpectating(code: string) {
+    this.closeSpectatorSockets();
+    this.state = 'spectating';
+    this.intro = null;
+    this.overlay.hide();
+    this.hud?.destroy();
+    this.hud = null;
+    this.spectatorHud?.destroy();
+    this.spectatorHud = new SpectatorHud(document.getElementById('overlay-root')!);
+    this.spectatorHud.setStatus(`MODE SPECTATEUR · Salle ${code} · [V] Caméra · Connexion…`);
+
+    this.spectatorHud.onQuit = () => {
+      window.history.replaceState({}, '', window.location.pathname);
+      this.showMenu();
+    };
+
+    try {
+      const ws = new WebSocket(this.wsEndpoint());
+      this.watchSocket = ws;
+      this.spectatorHud.onCheer = (emoji) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'cheer', emoji }));
+        }
+      };
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'join-watch', code }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === 'watch-joined') {
+            this.spectatorHud?.setStatus(`MODE SPECTATEUR · Salle ${code} · En direct · [V] Caméra`);
+          } else if (msg.type === 'watch-error') {
+            this.spectatorHud?.setStatus(`Salle "${code}" introuvable ou terminée.`);
+          } else if (msg.type === 'host-left') {
+            this.spectatorHud?.setStatus(`Le joueur a quitté la salle ${code}.`);
+          } else if (msg.type === 'cheer' && typeof msg.emoji === 'string') {
+            const focal = this.players[0];
+            if (focal) this.particles.popText(focal.pos, msg.emoji, THEME.colors.accentTertiary, 1.3);
+          } else if (msg.type === 'meta' && msg.meta) {
+            const m = msg.meta;
+            this.maze = generateMaze(m.seed, m.cols, m.rows, GAME.cellSize, m.mazeOpts ?? {});
+            this.settings = { ...this.settings, modifiers: { noBots: false, noMalus: false, blackout: !!m.blackout } };
+            this.handleResize();
+            this.camera.fit(this.viewportWidth, this.viewportHeight, this.maze.width, this.maze.height);
+            this.watchRoster = Array.isArray(m.roster) ? m.roster : [];
+            this.watchPlayers.clear();
+            this.players = this.watchRoster.map((r) => {
+              const p = new Player(r.id, this.maze.spawn, r.color, 'ai-squad', false, r.character, r.nickname);
+              this.watchPlayers.set(r.id, p);
+              return p;
+            });
+            this.bots = [];
+            this.lasers = [];
+            this.ghosts = [];
+          } else if (msg.type === 'snapshot' && msg.snapshot && this.maze) {
+            const s = msg.snapshot;
+            this.timeRemaining = Number(s.timeRemaining) || 0;
+            this.currentPhase = s.currentPhase === 'magenta' ? 'magenta' : 'cyan';
+            if (s.exit) this.maze.exit = { x: s.exit.x, y: s.exit.y };
+            const destroyedSet = new Set<number>(s.destroyedWallIndices ?? []);
+            this.maze.walls.forEach((w, idx) => {
+              w.destroyed = destroyedSet.has(idx);
+            });
+            if (Array.isArray(s.doors)) {
+              s.doors.forEach((d: any, idx: number) => {
+                if (!this.maze.doors[idx]) return;
+                this.maze.doors[idx].kind = d.kind;
+                this.maze.doors[idx].mutationTimer = d.mutationTimer;
+                this.maze.doors[idx].mutationFlashT = d.mutationFlashT;
+              });
+            }
+            if (Array.isArray(s.sensorsLit)) {
+              s.sensorsLit.forEach((lit: boolean, idx: number) => {
+                if (this.maze.sensors[idx]) this.maze.sensors[idx].lit = !!lit;
+              });
+            }
+            if (Array.isArray(s.players)) {
+              let p1Score = 0;
+              s.players.forEach((ps: any, idx: number) => {
+                const p = this.watchPlayers.get(ps.id);
+                if (!p) return;
+                p.pos.x = ps.x;
+                p.pos.y = ps.y;
+                p.aimAngle = ps.aim;
+                p.effects.shield = ps.shield ? 1 : 0;
+                p.hitFlashTime = ps.hit ? 0.15 : 0;
+                if (idx === 0) p1Score = Number(ps.score) || 0;
+              });
+              this.watchScore = p1Score;
+            }
+            if (Array.isArray(s.bots)) {
+              while (this.watchBotPool.length < s.bots.length) {
+                this.watchBotPool.push(new Bot({ x: 0, y: 0 }));
+              }
+              this.bots = s.bots.map((bs: any, idx: number) => {
+                const b = this.watchBotPool[idx];
+                b.pos.x = bs.x;
+                b.pos.y = bs.y;
+                b.hitFlashTime = bs.hit ? 0.15 : 0;
+                b.alive = true;
+                return b;
+              });
+            }
+            if (Array.isArray(s.lasers)) {
+              this.lasers = s.lasers.map((ls: any) => new Laser({ x: ls.x, y: ls.y }, { x: ls.vx, y: ls.vy }, 'p1', ls.color, { big: !!ls.big }));
+            }
+            this.spectatorHud?.update({
+              score: this.watchScore,
+              timeRemaining: this.timeRemaining,
+              spectatorCount: this.spectatorCount || 1,
+            });
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+      ws.onerror = () => this.spectatorHud?.setStatus('Serveur WebSocket hors-ligne.');
+    } catch {
+      this.spectatorHud?.setStatus('Connexion WebSocket impossible.');
+    }
+  }
+
   destroy() {
+    this.closeSpectatorSockets();
     this.audio.stopMusic();
     this.input.destroy();
     this.hud?.destroy();
+    this.spectatorHud?.destroy();
   }
 }
 

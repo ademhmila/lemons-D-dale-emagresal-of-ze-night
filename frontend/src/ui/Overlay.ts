@@ -7,6 +7,8 @@ import { LEVEL_MAP_NODES, MAP_WORLD_HEIGHT, MAP_WORLD_WIDTH, levelMapConnections
 import type { GamePrefs, GraphicsQuality } from '../game/preferences';
 import { isLevelUnlocked, type ProgressState } from '../game/progress';
 import type { PowerDef } from '../game/powers';
+import { ARTIFACTS } from '../game/artifacts';
+import { loadDiscoveredIds } from '../game/artifactProgress';
 import type { GameMode, LeaderboardCategory, MatchModifiers, MatchSettings, ScoreSubmission } from '../types';
 
 const MODE_INFO: { mode: GameMode; title: string; desc: string }[] = [
@@ -54,11 +56,46 @@ export class Overlay {
     this.clear();
   }
 
+  showArtifactsGallery(onBack: () => void) {
+    const panel = this.newPanel();
+    const discovered = new Set(loadDiscoveredIds());
+
+    const title = document.createElement('h1');
+    title.className = 'title';
+    title.style.fontSize = '32px';
+    title.textContent = `GALERIE ARTEFACTS (${discovered.size}/${ARTIFACTS.length})`;
+
+    const subtitle = document.createElement('div');
+    subtitle.className = 'subtitle';
+    subtitle.textContent = "Musée des Réussites de l'Humanité · 2006–2046";
+
+    const grid = document.createElement('div');
+    grid.className = 'artifact-grid';
+    for (const artifact of ARTIFACTS) {
+      const card = document.createElement('div');
+      const found = discovered.has(artifact.id);
+      card.className = found ? 'artifact-card' : 'artifact-card locked';
+      card.innerHTML = found
+        ? `<div class="artifact-year">${artifact.year}</div><div class="artifact-title">${artifact.title}</div><div class="artifact-lore">${artifact.lore}</div>`
+        : `<div class="artifact-year">???</div><div class="artifact-title">VERROUILLÉ</div>`;
+      grid.appendChild(card);
+    }
+
+    const backBtn = document.createElement('button');
+    backBtn.className = 'neon-btn secondary';
+    backBtn.style.minWidth = '160px';
+    backBtn.textContent = 'RETOUR';
+    backBtn.onclick = onBack;
+
+    panel.append(title, subtitle, grid, backBtn);
+  }
+
   showMainMenu(
     onStart: (settings: MatchSettings) => void,
     onLeaderboard: () => void,
     onLevelMap: () => void,
     onSettings: () => void,
+    onArtifacts: () => void,
   ) {
     const panel = this.newPanel();
 
@@ -75,7 +112,7 @@ export class Overlay {
     let strictChallenge = localStorage.getItem('neon-laser-maze:strictChallenge') !== 'false';
     let selectedMode: GameMode = 'classic';
     let timerSeconds: number = CHALLENGE_RULES.defaultTimerSeconds;
-    const modifiers: MatchModifiers = { noBots: false, noMalus: false };
+    const modifiers: MatchModifiers = { noBots: false, noMalus: false, blackout: false };
     const nicknames: string[] = Array.from({ length: PLAYER_BOUNDS.max }, (_, i) =>
       i === 0 ? savedNick1 : `PLAYER${i + 1}`,
     );
@@ -243,7 +280,18 @@ export class Overlay {
     noMalusCheck.type = 'checkbox';
     noMalusLabel.append(noMalusCheck, document.createTextNode('Sans Malus'));
 
-    rulesRow.append(strictLabel, timerWrap, noBotsLabel, noMalusLabel);
+    // Purely a visual/lighting variant — never forbidden, never read by validateChallengeCompliance,
+    // so it stays available even when "MODE DÉFI OFFICIEL" is on and doesn't affect the compliance box.
+    const blackoutLabel = document.createElement('label');
+    blackoutLabel.className = 'toggle-row';
+    const blackoutCheck = document.createElement('input');
+    blackoutCheck.type = 'checkbox';
+    blackoutLabel.append(blackoutCheck, document.createTextNode('🔦 BLACKOUT (laser-tag)'));
+    blackoutCheck.onchange = () => {
+      modifiers.blackout = blackoutCheck.checked;
+    };
+
+    rulesRow.append(strictLabel, timerWrap, noBotsLabel, noMalusLabel, blackoutLabel);
 
     const complianceBox = document.createElement('div');
     complianceBox.className = 'compliance-box ok';
@@ -443,7 +491,13 @@ export class Overlay {
     settingsBtn.textContent = 'RÉGLAGES';
     settingsBtn.onclick = onSettings;
 
-    navRow.append(mapBtn, lbBtn, settingsBtn);
+    const artifactsBtn = document.createElement('button');
+    artifactsBtn.className = 'neon-btn secondary';
+    artifactsBtn.style.minWidth = '160px';
+    artifactsBtn.textContent = `GALERIE ARTEFACTS (${loadDiscoveredIds().length}/${ARTIFACTS.length})`;
+    artifactsBtn.onclick = onArtifacts;
+
+    navRow.append(mapBtn, lbBtn, settingsBtn, artifactsBtn);
 
     const legend = document.createElement('div');
     legend.className = 'legend-bar';
@@ -865,6 +919,7 @@ export class Overlay {
     onPlayAgain: () => void,
     onLeaderboard: () => void,
     onMenu: () => void,
+    onArtifacts: () => void,
   ) {
     const panel = this.newPanel();
 
@@ -945,7 +1000,13 @@ export class Overlay {
     menuBtn.textContent = 'MENU PRINCIPAL';
     menuBtn.onclick = onMenu;
 
-    actions.append(playAgainBtn, lbBtn, copyBtn, menuBtn);
+    const artifactsBtn = document.createElement('button');
+    artifactsBtn.className = 'neon-btn secondary';
+    artifactsBtn.style.minWidth = '160px';
+    artifactsBtn.textContent = `GALERIE (${loadDiscoveredIds().length}/${ARTIFACTS.length})`;
+    artifactsBtn.onclick = onArtifacts;
+
+    actions.append(playAgainBtn, lbBtn, copyBtn, artifactsBtn, menuBtn);
     panel.append(title, card, statusNote, actions);
 
     submitScore(result.stats).then(({ usedServer }) => {
@@ -1038,7 +1099,7 @@ export class Overlay {
     });
   }
 
-  showPause(onResume: () => void, onRestart: () => void, onMenu: () => void) {
+  showPause(onResume: () => void, onRestart: () => void, onMenu: () => void, onShareSpectator?: () => void) {
     const panel = this.newPanel();
 
     const title = document.createElement('h1');
@@ -1070,6 +1131,20 @@ export class Overlay {
     menuBtn.textContent = 'MENU PRINCIPAL';
     menuBtn.onclick = onMenu;
 
-    panel.append(title, guide, resumeBtn, restartBtn, menuBtn);
+    if (onShareSpectator) {
+      const shareBtn = document.createElement('button');
+      shareBtn.className = 'neon-btn secondary';
+      shareBtn.textContent = '👁️ PARTAGER VUE VISITEUR';
+      shareBtn.onclick = () => {
+        onShareSpectator();
+        shareBtn.textContent = '✓ LIEN COPIÉ !';
+        setTimeout(() => {
+          shareBtn.textContent = '👁️ PARTAGER VUE VISITEUR';
+        }, 1600);
+      };
+      panel.append(title, guide, resumeBtn, shareBtn, restartBtn, menuBtn);
+    } else {
+      panel.append(title, guide, resumeBtn, restartBtn, menuBtn);
+    }
   }
 }

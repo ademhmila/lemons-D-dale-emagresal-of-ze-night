@@ -102,10 +102,13 @@ export function Walls({ engine }: { engine: GameEngine }) {
     if (indestructible) indestructible.instanceMatrix.needsUpdate = true;
     if (destructible) destructible.instanceMatrix.needsUpdate = true;
 
+    const inGame = engine.state !== 'menu' && engine.state !== 'intro';
+    const blackout = !!(inGame && engine.settings.modifiers?.blackout);
+
     const indestMat = indestructible?.material as THREE.MeshStandardMaterial | undefined;
-    if (indestMat) indestMat.emissiveIntensity = 1.1 * beatGlow;
+    if (indestMat) indestMat.emissiveIntensity = (blackout ? 0.14 : 1.1) * beatGlow;
     const destMat = destructible?.material as THREE.MeshStandardMaterial | undefined;
-    if (destMat) destMat.emissiveIntensity = 0.85 * beatGlow;
+    if (destMat) destMat.emissiveIntensity = (blackout ? 0.28 : 0.85) * beatGlow;
   });
 
   const phaseMeshes = useMemo(

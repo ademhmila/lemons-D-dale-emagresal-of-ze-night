@@ -828,6 +828,70 @@ html, body {
   max-width: 560px;
 }
 
+/* --- Spectator Mode HUD --- */
+.spectator-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  font-family: 'Consolas', monospace;
+}
+.spectator-cheer-row {
+  position: absolute;
+  bottom: 54px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+}
+.spectator-cheer-row .mute-btn {
+  font-size: 24px;
+  width: auto;
+  padding: 8px 16px;
+}
+
+/* --- Artifacts Gallery --- */
+.artifact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  width: min(820px, 94vw);
+}
+
+.artifact-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(255,255,255,0.04);
+  border: 1px solid var(--accent-tertiary, #ffd166);
+  box-shadow: 0 0 10px rgba(255,209,102,0.2);
+  min-height: 92px;
+}
+.artifact-card .artifact-year {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: var(--accent-tertiary, #ffd166);
+}
+.artifact-card .artifact-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-top: 3px;
+}
+.artifact-card .artifact-lore {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(234,252,255,0.65);
+  margin-top: 5px;
+}
+.artifact-card.locked {
+  border-color: rgba(234,252,255,0.18);
+  box-shadow: none;
+  opacity: 0.55;
+}
+.artifact-card.locked .artifact-year,
+.artifact-card.locked .artifact-title {
+  color: rgba(234,252,255,0.45);
+}
+
 /* --- Intro boot sequence (React replacement for Intro.ts's old canvas render) --- */
 .intro-overlay {
   position: absolute;

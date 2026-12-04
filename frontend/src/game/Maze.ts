@@ -16,7 +16,13 @@ export interface Door {
   sequenceIndex: number | null; // 0,1,2 for cyan->rose->yellow
   cooldownLeft: number;
   pulsePhase: number;
+  /** Seconds until this door morphs its kind — only set for mystery/pact/mimic ("Mutant") doors; null for sequence doors. */
+  mutationTimer: number | null;
+  /** Seconds remaining for the mutation visual/audio burst, set to a short value right after a mutation. */
+  mutationFlashT: number;
 }
+
+const MUTANT_KINDS: DoorKind[] = ['mystery', 'pact', 'mimic'];
 
 export interface Prism {
   id: string;
@@ -302,6 +308,8 @@ function buildMaze(cols: number, rows: number, cellSize: number, opts: MazeOptio
       sequenceIndex: kind === 'sequence' ? idx : null,
       cooldownLeft: 0,
       pulsePhase: randRange(0, Math.PI * 2),
+      mutationTimer: MUTANT_KINDS.includes(kind) ? randRange(12, 15) : null,
+      mutationFlashT: 0,
     });
   }
 
@@ -388,6 +396,12 @@ export function rollDoorEffect(
     DOOR_EFFECTS.map((e) => ({ value: e, weight: e.weight * (weightOverrides?.[e.type] ?? 1) })),
   );
   return { type: picked.type, label: picked.label, duration: picked.duration };
+}
+
+/** Picks a random mutant door kind different from `current`, for Mutating Doors. */
+export function pickMutatedKind(current: DoorKind): DoorKind {
+  const choices = MUTANT_KINDS.filter((k) => k !== current);
+  return choices[randInt(0, choices.length - 1)];
 }
 
 export function wallRect(w: WallSegment): Rect {

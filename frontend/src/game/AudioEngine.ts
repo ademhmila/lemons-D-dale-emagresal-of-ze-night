@@ -226,6 +226,12 @@ export class AudioEngine {
     this.tone(300, 1100, 0.14, 'sine', 0.26);
   }
 
+  /** Short glassy chime for a Mutating Door morphing into a new kind. */
+  doorMutate() {
+    this.tone(660, 990, 0.12, 'sine', 0.18);
+    this.tone(990, 1320, 0.14, 'triangle', 0.14, 0.08);
+  }
+
   // --- Optional synthwave background loop (zero external assets) ---
   private musicTimer: ReturnType<typeof setInterval> | null = null;
   private musicStep = 0;

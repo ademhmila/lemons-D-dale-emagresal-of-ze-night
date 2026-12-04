@@ -1,4 +1,7 @@
+import { useEffect, useMemo, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { EffectComposer, Bloom } from '@react-three/postprocessing';
+import * as THREE from 'three';
 import { CameraRig } from './CameraRig';
 import { EngineDriver } from './EngineDriver';
 import { Floor } from './Floor';
@@ -12,14 +15,80 @@ import { ParticlesGPU } from './ParticlesGPU';
 import { DefeatGlitch } from './DefeatGlitch';
 import type { GameEngine } from '../game/GameEngine';
 
+/**
+ * Imperatively drives ambient + hemisphere lighting and the Player 1 Three.js
+ * SpotLight cone when Blackout (Laser-Tag dark arena) mode is active.
+ */
+function ArenaLighting({ engine }: { engine: GameEngine }) {
+  const ambientRef = useRef<THREE.AmbientLight>(null);
+  const hemiRef = useRef<THREE.HemisphereLight>(null);
+  const spotRef = useRef<THREE.SpotLight>(null);
+  const pointRef = useRef<THREE.PointLight>(null);
+  const spotTarget = useMemo(() => new THREE.Object3D(), []);
+  const { scene } = useThree();
+
+  useEffect(() => {
+    scene.add(spotTarget);
+    return () => {
+      scene.remove(spotTarget);
+    };
+  }, [scene, spotTarget]);
+
+  useFrame(() => {
+    const inGame = engine.state !== 'menu' && engine.state !== 'intro';
+    const blackout = !!(inGame && engine.settings.modifiers?.blackout);
+
+    if (ambientRef.current) ambientRef.current.intensity = blackout ? 0.035 : 0.35;
+    if (hemiRef.current) hemiRef.current.intensity = blackout ? 0.05 : 0.6;
+
+    const p1 = engine.players[0];
+    if (spotRef.current) {
+      spotRef.current.visible = blackout && !!p1;
+      spotRef.current.target = spotTarget;
+      if (blackout && p1) {
+        spotRef.current.position.set(p1.pos.x, 78, p1.pos.y);
+        spotTarget.position.set(
+          p1.pos.x + Math.cos(p1.aimAngle) * 165,
+          0,
+          p1.pos.y + Math.sin(p1.aimAngle) * 165,
+        );
+        spotTarget.updateMatrixWorld();
+      }
+    }
+    if (pointRef.current) {
+      pointRef.current.visible = blackout && !!p1;
+      if (blackout && p1) {
+        pointRef.current.position.set(p1.pos.x, 34, p1.pos.y);
+      }
+    }
+  });
+
+  return (
+    <>
+      <ambientLight ref={ambientRef} intensity={0.35} />
+      <hemisphereLight ref={hemiRef} args={['#2a3a6b', '#060814', 0.6]} />
+      <spotLight
+        ref={spotRef}
+        visible={false}
+        color="#d8fbff"
+        intensity={6.5}
+        distance={520}
+        angle={0.52}
+        penumbra={0.55}
+        decay={0.9}
+      />
+      <pointLight ref={pointRef} visible={false} color="#00f0ff" intensity={1.8} distance={115} decay={1.2} />
+    </>
+  );
+}
+
 /** Composes the full 3D scene tree and drives the simulation, once per engine instance. */
 export function GameScene({ engine }: { engine: GameEngine }) {
   return (
     <>
       <EngineDriver engine={engine} />
       <CameraRig engine={engine} />
-      <ambientLight intensity={0.35} />
-      <hemisphereLight args={['#2a3a6b', '#060814', 0.6]} />
+      <ArenaLighting engine={engine} />
       <Floor engine={engine} />
       <Walls engine={engine} />
       <Props engine={engine} />

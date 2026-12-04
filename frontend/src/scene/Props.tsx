@@ -19,6 +19,7 @@ interface TroikaTextMesh extends THREE.Object3D {
 
 interface DoorSlot {
   ring: THREE.Mesh | null;
+  mutantRing: THREE.Mesh | null;
   label: TroikaTextMesh | null;
 }
 
@@ -39,14 +40,32 @@ export function Props({ engine }: { engine: GameEngine }) {
       const slot = doorSlots.current[i];
       if (!slot?.ring) return;
       const color = engine.doorColor(door);
-      const pulse = 1 + Math.sin(door.pulsePhase) * 0.12;
+      const flash = door.mutationFlashT > 0 ? door.mutationFlashT / 0.6 : 0;
+      // Mutant doors (mystery/pact/mimic) pulse faster as their mutation countdown nears zero, as a subtle warning.
+      const countdownUrgency = door.mutationTimer !== null ? Math.max(0, 1 - door.mutationTimer / 3) : 0;
+      const pulseSpeed = 1 + countdownUrgency * 3;
+      const pulse = 1 + Math.sin(door.pulsePhase * pulseSpeed) * (0.12 + countdownUrgency * 0.1) + flash * 0.6;
       slot.ring.visible = true;
       slot.ring.position.set(door.pos.x, 10, door.pos.y);
       slot.ring.scale.setScalar(door.radius * pulse * 0.1);
       const mat = slot.ring.material as THREE.MeshStandardMaterial;
-      mat.color.set(color);
-      mat.emissive.set(color);
-      mat.emissiveIntensity = 1.2 * beatGlow;
+      mat.color.set(flash > 0.35 ? '#ffffff' : color);
+      mat.emissive.set(flash > 0.35 ? '#ffffff' : color);
+      mat.emissiveIntensity = 1.2 * beatGlow + flash * 2.2 + countdownUrgency * 0.8;
+      if (slot.mutantRing) {
+        slot.mutantRing.visible = door.mutationTimer !== null;
+        if (door.mutationTimer !== null) {
+          const mScale = door.radius * (1.15 + flash * 0.45 + Math.sin(nowSec * (3 + countdownUrgency * 9)) * 0.08) * 0.1;
+          slot.mutantRing.position.set(door.pos.x, 12, door.pos.y);
+          slot.mutantRing.rotation.z = nowSec * (1.4 + countdownUrgency * 4.5);
+          slot.mutantRing.scale.setScalar(mScale);
+          const mMat = slot.mutantRing.material as THREE.MeshStandardMaterial;
+          mMat.color.set(countdownUrgency > 0.5 ? '#ffffff' : color);
+          mMat.emissive.set(countdownUrgency > 0.5 ? '#ffffff' : color);
+          mMat.emissiveIntensity = 0.8 + countdownUrgency * 1.4 + flash * 2;
+          mMat.opacity = 0.45 + countdownUrgency * 0.4;
+        }
+      }
       if (slot.label) {
         slot.label.visible = true;
         slot.label.position.set(door.pos.x, 2, door.pos.y);
@@ -61,6 +80,7 @@ export function Props({ engine }: { engine: GameEngine }) {
     for (let i = doors.length; i < MAX_DOORS; i++) {
       const slot = doorSlots.current[i];
       if (slot?.ring) slot.ring.visible = false;
+      if (slot?.mutantRing) slot.mutantRing.visible = false;
       if (slot?.label) slot.label.visible = false;
     }
 
@@ -119,6 +139,14 @@ export function Props({ engine }: { engine: GameEngine }) {
           >
             <torusGeometry args={[1, 0.22, 8, 20]} />
             <meshStandardMaterial transparent opacity={0.95} />
+          </mesh>
+          <mesh
+            ref={(m) => { doorSlots.current[i] = { ...doorSlots.current[i], mutantRing: m }; }}
+            rotation={[-Math.PI / 2, 0, 0]}
+            visible={false}
+          >
+            <torusGeometry args={[1.15, 0.08, 6, 16]} />
+            <meshStandardMaterial transparent opacity={0.5} />
           </mesh>
           <Text
             ref={(t) => { doorSlots.current[i] = { ...doorSlots.current[i], label: t as unknown as TroikaTextMesh }; }}

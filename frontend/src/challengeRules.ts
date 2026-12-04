@@ -119,7 +119,7 @@ export function enforceChallengeSettings(settings: MatchSettings): MatchSettings
     playerCount,
     twoPlayer: playerCount >= 2,
     timerSeconds: clampedTimer,
-    modifiers: { noBots: false, noMalus: false },
+    modifiers: { noBots: false, noMalus: false, blackout: settings.modifiers?.blackout ?? false },
     strictChallenge: true,
   };
 }

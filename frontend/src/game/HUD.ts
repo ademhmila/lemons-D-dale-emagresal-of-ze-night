@@ -3,6 +3,9 @@ import type { MazeResult } from './Maze';
 import type { Player, PlayerEffects } from './Player';
 import type { Bot } from './Bot';
 
+const CHEER_EMOJIS = ['🔥', '⚡', '👏'] as const;
+type CheerEmoji = typeof CHEER_EMOJIS[number];
+
 const EFFECT_LABELS: Record<string, string> = {
   invertedControls: 'INVERTED CONTROLS',
   invertedPoints: 'INVERTED POINTS',
@@ -69,11 +72,14 @@ export class HUD {
   private sequenceBox: HTMLElement;
   private phaseBadge: HTMLElement;
   private complianceBadge: HTMLElement;
+  private shareBtn: HTMLButtonElement | null = null;
   private seedBadge: HTMLElement;
   private flashBox: HTMLElement;
   private flashTimeout: ReturnType<typeof setTimeout> | null = null;
   onMuteToggle: (() => void) | null = null;
   onPauseClick: (() => void) | null = null;
+  onCameraToggle: (() => void) | null = null;
+  onShareClick: (() => void) | null = null;
 
   constructor(
     private container: HTMLElement,
@@ -81,6 +87,7 @@ export class HUD {
     seed: string,
     levelLabel?: string,
     compliant = true,
+    spectatorOpts?: { code: string; onCheer: (emoji: CheerEmoji) => void; onExit: () => void },
   ) {
     this.root = document.createElement('div');
     this.root.id = 'hud';
@@ -144,6 +151,12 @@ export class HUD {
     pauseBtn.textContent = '⏸';
     pauseBtn.onclick = () => this.onPauseClick?.();
 
+    const cameraBtn = document.createElement('button');
+    cameraBtn.className = 'mute-btn';
+    cameraBtn.title = 'Changer de caméra (V)';
+    cameraBtn.textContent = '🎥';
+    cameraBtn.onclick = () => this.onCameraToggle?.();
+
     this.minimapCanvas = document.createElement('canvas');
     this.minimapCanvas.className = 'minimap';
     this.minimapCanvas.width = 140;
@@ -152,20 +165,50 @@ export class HUD {
 
     this.complianceBadge = document.createElement('div');
     this.complianceBadge.className = 'hud-stat';
-    this.complianceBadge.style.borderColor = compliant ? THEME.colors.success : THEME.colors.wallDestructible;
-    this.complianceBadge.innerHTML = `<div class="label">RÈGLES</div><div class="value" style="font-size:13px;color:${compliant ? THEME.colors.success : THEME.colors.wallDestructible}">${compliant ? '✓ DÉFI' : '⚠ CUSTOM'}</div>`;
+    if (spectatorOpts) {
+      this.complianceBadge.style.borderColor = THEME.colors.accentPrimary;
+      this.complianceBadge.innerHTML = `<div class="label">SPECTATEUR</div><div class="value" style="font-size:13px;color:${THEME.colors.accentPrimary}">👁️ ${spectatorOpts.code}</div>`;
+    } else {
+      this.complianceBadge.style.borderColor = compliant ? THEME.colors.success : THEME.colors.wallDestructible;
+      this.complianceBadge.innerHTML = `<div class="label">RÈGLES</div><div class="value" style="font-size:13px;color:${compliant ? THEME.colors.success : THEME.colors.wallDestructible}">${compliant ? '✓ DÉFI' : '⚠ CUSTOM'}</div>`;
+    }
 
     this.phaseBadge = document.createElement('div');
     this.phaseBadge.className = 'hud-stat';
     this.phaseBadge.innerHTML = `<div class="label">PHASE</div><div class="value">CYAN</div>`;
 
-    right.append(this.complianceBadge, this.phaseBadge, muteBtn, pauseBtn);
+    if (spectatorOpts) {
+      for (const emoji of CHEER_EMOJIS) {
+        const cheerBtn = document.createElement('button');
+        cheerBtn.className = 'mute-btn';
+        cheerBtn.title = `Encourager (${emoji})`;
+        cheerBtn.textContent = emoji;
+        cheerBtn.onclick = () => spectatorOpts.onCheer(emoji);
+        right.appendChild(cheerBtn);
+      }
+      const exitBtn = document.createElement('button');
+      exitBtn.className = 'mute-btn';
+      exitBtn.title = 'Quitter vue spectateur';
+      exitBtn.textContent = '✖';
+      exitBtn.onclick = spectatorOpts.onExit;
+      right.append(this.complianceBadge, this.phaseBadge, cameraBtn, exitBtn);
+    } else {
+      this.shareBtn = document.createElement('button');
+      this.shareBtn.className = 'mute-btn';
+      this.shareBtn.title = 'Copier lien Vue Visiteur';
+      this.shareBtn.textContent = '👁️';
+      this.shareBtn.style.display = 'none';
+      this.shareBtn.onclick = () => this.onShareClick?.();
+      right.append(this.complianceBadge, this.phaseBadge, this.shareBtn, cameraBtn, muteBtn, pauseBtn);
+    }
     top.append(left, right);
 
     this.seedBadge = document.createElement('div');
     this.seedBadge.className = 'hud-bottom';
     const context = levelLabel ? levelLabel : `SEED ${seed}`;
-    this.seedBadge.textContent = `Objectif: Rejoins EXIT · Casse les murs orange · [ESC] Pause & Guide · ${context}`;
+    this.seedBadge.textContent = spectatorOpts
+      ? `Mode Spectateur (lecture seule) · Salle ${spectatorOpts.code} · [V] Caméra`
+      : `Objectif: Rejoins EXIT · Casse les murs orange · [V] Caméra · [ESC] Pause · ${context}`;
 
     this.flashBox = document.createElement('div');
     this.flashBox.className = 'hud-flash';
@@ -178,6 +221,17 @@ export class HUD {
       this.minimapCanvas, this.seedBadge,
     );
     container.appendChild(this.root);
+  }
+
+  setShareInfo(code: string | null, viewerCount = 0) {
+    if (!this.shareBtn) return;
+    if (!code) {
+      this.shareBtn.style.display = 'none';
+      return;
+    }
+    this.shareBtn.style.display = 'inline-block';
+    this.shareBtn.textContent = viewerCount > 0 ? `👁️ ${viewerCount}` : `👁️ ${code}`;
+    this.shareBtn.title = `Partager Vue Visiteur (?watch=${code}) — ${viewerCount} spectateur(s)`;
   }
 
   flashMessage(text: string, color: string, durationMs = 1300) {

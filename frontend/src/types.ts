@@ -71,6 +71,8 @@ export interface MatchModifiers {
   noBots: boolean;
   /** Disable negative door effects like inverted controls/points (non-compliant). */
   noMalus: boolean;
+  /** Low-light "laser-tag" aesthetic variant — purely visual, never checked by validateChallengeCompliance. */
+  blackout: boolean;
 }
 
 export interface MatchSettings {

@@ -1,5 +1,7 @@
 import express from 'express';
 import cors from 'cors';
+import http from 'http';
+import { WebSocketServer } from 'ws';
 import { insertScore, getLeaderboard, getAllLeaderboards } from './db.js';
 
 const app = express();
@@ -109,6 +111,107 @@ app.get('/api/leaderboards', (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+const server = http.createServer(app);
+
+/**
+ * Live Spectator relay — rooms keyed by a short code. A "host" (the active
+ * player) sends maze metadata once and a throttled stream of mutable-state
+ * snapshots; "spectators" are read-only and may only send a cheer emoji,
+ * which is relayed back out, never affecting score/timer/physics. This is
+ * a pure fan-out relay: the server holds no game logic.
+ */
+const wss = new WebSocketServer({ server, path: '/ws' });
+const ALLOWED_CHEERS = ['🔥', '⚡', '👏'];
+/** @type {Map<string, { hostWs: import('ws').WebSocket, spectators: Set<import('ws').WebSocket>, meta: any, lastSnapshot: any }>} */
+const rooms = new Map();
+
+function makeRoomCode() {
+  let code;
+  do {
+    code = Math.random().toString(36).slice(2, 7).toUpperCase();
+  } while (rooms.has(code));
+  return code;
+}
+
+function send(ws, msg) {
+  if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+}
+
+wss.on('connection', (ws) => {
+  let role = null; // 'host' | 'spectator'
+  let roomCode = null;
+
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'join-host' && !roomCode) {
+      roomCode = makeRoomCode();
+      role = 'host';
+      rooms.set(roomCode, { hostWs: ws, spectators: new Set(), meta: null, lastSnapshot: null });
+      send(ws, { type: 'host-joined', code: roomCode });
+      return;
+    }
+
+    if (msg.type === 'join-watch' && !roomCode) {
+      const code = String(msg.code || '').toUpperCase().slice(0, 8);
+      const room = rooms.get(code);
+      if (!room) {
+        send(ws, { type: 'watch-error', reason: 'not-found' });
+        return;
+      }
+      role = 'spectator';
+      roomCode = code;
+      room.spectators.add(ws);
+      send(ws, { type: 'watch-joined', spectatorCount: room.spectators.size });
+      if (room.meta) send(ws, { type: 'meta', meta: room.meta });
+      if (room.lastSnapshot) send(ws, { type: 'snapshot', snapshot: room.lastSnapshot });
+      send(room.hostWs, { type: 'spectator-count', count: room.spectators.size });
+      return;
+    }
+
+    const room = roomCode ? rooms.get(roomCode) : null;
+    if (!room) return;
+
+    if (role === 'host' && ws === room.hostWs) {
+      if (msg.type === 'meta') {
+        room.meta = msg.meta;
+        for (const spec of room.spectators) send(spec, { type: 'meta', meta: msg.meta });
+      } else if (msg.type === 'snapshot') {
+        room.lastSnapshot = msg.snapshot;
+        for (const spec of room.spectators) send(spec, { type: 'snapshot', snapshot: msg.snapshot });
+      }
+      return;
+    }
+
+    if (role === 'spectator' && msg.type === 'cheer' && ALLOWED_CHEERS.includes(msg.emoji)) {
+      const payload = { type: 'cheer', emoji: msg.emoji };
+      send(room.hostWs, payload);
+      for (const spec of room.spectators) {
+        if (spec !== ws) send(spec, payload);
+      }
+    }
+  });
+
+  ws.on('close', () => {
+    if (!roomCode) return;
+    const room = rooms.get(roomCode);
+    if (!room) return;
+    if (role === 'host') {
+      for (const spec of room.spectators) send(spec, { type: 'host-left' });
+      rooms.delete(roomCode);
+    } else if (role === 'spectator') {
+      room.spectators.delete(ws);
+      send(room.hostWs, { type: 'spectator-count', count: room.spectators.size });
+    }
+  });
+});
+
+server.listen(PORT, () => {
   console.log(`Neon Laser Maze backend listening on http://localhost:${PORT}`);
 });
